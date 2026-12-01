@@ -13,6 +13,12 @@ import { configureCloud } from "./supabase";
 export interface ServerConfig {
   authRequired: boolean;
   signIn: { url: string; anonKey: string } | null;
+  /**
+   * Whether the deployment answered at all. A failed request also fails closed
+   * (sign-in required, no provider), and the gate must say "try again" rather
+   * than blame an administrator for variables that are in fact set.
+   */
+  reachable: boolean;
 }
 
 let config: ServerConfig | null = null;
@@ -27,7 +33,7 @@ function unreachable(): ServerConfig {
   const hosted =
     apiBaseUrl() !== "" ||
     (typeof window !== "undefined" && window.location.protocol === "https:");
-  return { authRequired: hosted, signIn: null };
+  return { authRequired: hosted, signIn: null, reachable: false };
 }
 
 export function serverConfig(): ServerConfig {
@@ -37,6 +43,11 @@ export function serverConfig(): ServerConfig {
 /** True when the shell must show the sign-in gate. */
 export function authRequired(): boolean {
   return serverConfig().authRequired;
+}
+
+/** False when boot could not reach the deployment (`GET /api/config` failed). */
+export function configReachable(): boolean {
+  return serverConfig().reachable;
 }
 
 /**
@@ -71,7 +82,7 @@ export async function loadServerConfig(): Promise<ServerConfig> {
         ? { url: body.signIn.url, anonKey: body.signIn.anonKey }
         : null;
     // A malformed answer must not open the app: only an explicit false does.
-    config = { authRequired: body?.authRequired !== false, signIn };
+    config = { authRequired: body?.authRequired !== false, signIn, reachable: res.ok };
   } catch {
     config = unreachable();
   } finally {

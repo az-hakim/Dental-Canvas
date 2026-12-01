@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Cloud, HardDrive, Loader2, ShieldCheck, Stethoscope } from "lucide-react";
+import { Cloud, HardDrive, Loader2, RotateCw, ShieldCheck, Stethoscope } from "lucide-react";
 import { useAuth } from "@/auth";
 import { Button } from "@/components/ui/button";
 import { isTauriDesktop } from "@/offline/activate";
@@ -11,6 +11,7 @@ import {
   type FirstRunScreen,
 } from "@/lib/local-practice";
 import { buildTimeApiBaseUrl, savedApiBaseUrl } from "@/lib/api-base";
+import { configReachable } from "@/lib/server-config";
 import { AccountStep } from "./account-step";
 
 /**
@@ -147,6 +148,27 @@ export function AuthGate() {
                 <AccountStep onDone={() => undefined} showSkip={false} initialMode="signin" />
               </div>
             </>
+          ) : !configReachable() ? (
+            // The deployment did not answer at boot. That is a connection or
+            // server problem, not missing configuration, and it clears on its
+            // own — so offer the retry instead of a dead end blaming variables
+            // that are in fact set.
+            <div className="space-y-2 text-sm">
+              <h1 className="text-lg font-semibold tracking-tight">
+                Can't reach your practice server
+              </h1>
+              <p className="text-muted-foreground">
+                Dental Canvas couldn't load this practice's settings. Check your connection and
+                try again.
+              </p>
+              <Button
+                variant="outline"
+                className="mt-2 w-full gap-2 rounded-full"
+                onClick={() => window.location.reload()}
+              >
+                <RotateCw className="h-4 w-4" /> Try again
+              </Button>
+            </div>
           ) : (
             <div className="space-y-2 text-sm">
               <h1 className="text-lg font-semibold tracking-tight">Sign-in is not configured</h1>
