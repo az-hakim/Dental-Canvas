@@ -3,6 +3,15 @@
 All notable changes to this project will be documented in this file.
 See [Release process](docs/release-process.md) for how releases are cut.
 
+## v1.5.1
+
+- **Prescription template thumbnails follow the “Dr.” setting** — the
+  WYSIWYG samples in the template picker (the print-view dropdown, the
+  prescription editor and Settings → Rx templates) carried a hard-coded
+  “Dr. Sarah”, so a practice that had switched the prefix off still saw it in
+  every thumbnail. They now render the same name line the real prescription
+  prints.
+
 ## v1.5.0
 
 - **“Dr.” in front of the doctor's name is optional** — Settings → Profile has
