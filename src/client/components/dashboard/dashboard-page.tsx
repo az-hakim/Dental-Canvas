@@ -14,6 +14,7 @@ import {
 import { api } from "@/api";
 import { useApp } from "@/context";
 import { cn, toIsoDate } from "@/lib/utils";
+import { doctorDisplayName, showsDoctorTitle } from "@/lib/doctor-name";
 import { Button } from "@/components/ui/button";
 import { DentalBackdrop, ToothIllustration } from "@/components/dental-art";
 import { PatientListPanel, ConsultationPanel, DentistNotesPanel } from "./dashboard-panels";
@@ -167,7 +168,9 @@ export function DashboardPage({
               {/* Name and wave stay together: on a phone the wave used to be
                   orphaned on its own line under the greeting. */}
               <span className="inline-block whitespace-nowrap">
-                <span className="text-primary">{doctorDisplayName(app.profile.doctor_name)}</span>{" "}
+                <span className="text-primary">
+                  {doctorDisplayName(app.profile.doctor_name, showsDoctorTitle(app.profile.doctor_title), "Doctor")}
+                </span>{" "}
                 <span className="inline-block animate-float" aria-hidden>
                   👋
                 </span>
@@ -225,12 +228,6 @@ function greeting(): string {
   if (h < 12) return "Good Morning";
   if (h < 18) return "Good Afternoon";
   return "Good Evening";
-}
-
-function doctorDisplayName(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return "Doctor";
-  return /^dr\.?\s/i.test(trimmed) ? trimmed : `Dr. ${trimmed}`;
 }
 
 function AvatarBadge({ navigate }: { navigate: (to: string) => void }) {

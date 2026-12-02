@@ -321,6 +321,8 @@ export interface PrescriptionSheetData {
   clinic_phone?: string | null;
   clinic_logo?: string | null;
   doctor_name: string;
+  /** "dr" shows “Dr.” before the name; "none" prints the name bare. */
+  doctor_title?: string | null;
   doctor_qualifications?: string | null;
   doctor_specialty?: string | null;
   doctor_license?: string | null;

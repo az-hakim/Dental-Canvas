@@ -596,6 +596,7 @@ export function PrescriptionDialog({
       clinic_logo: app.profile.clinic_logo || null,
       chamber_footer_instructions: app.profile.chamber_footer_instructions?.trim() || null,
       doctor_name: app.profile.doctor_name || "Doctor",
+      doctor_title: app.profile.doctor_title,
       doctor_specialty: app.profile.doctor_specialty || null,
       doctor_license: app.profile.doctor_license || null,
       patient_name: patientName || "Patient",

@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactElement } from "react";
 import { formatMoney } from "@/lib/utils";
+import { doctorDisplayName } from "@/lib/doctor-name";
 
 /**
  * The printable A4 invoice document — an inline-styled sheet rendered in one
@@ -41,6 +42,8 @@ export interface InvoiceSheetData {
   clinic_phone?: string | null;
   clinic_logo?: string | null;
   doctor_name: string;
+  /** Whether “Dr.” is printed before the name (Settings → Profile). */
+  doctor_show_title?: boolean;
   doctor_specialty?: string | null;
   doctor_license?: string | null;
   // Customization (Settings → Billing)
@@ -80,8 +83,8 @@ function shade(hex: string, amount: number): string {
   return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
 }
 
-function doctorLabel(name: string): string {
-  return name ? (name.startsWith("Dr") ? name : `Dr. ${name}`) : "Dental Practice";
+function doctorLabel(name: string, showTitle: boolean): string {
+  return doctorDisplayName(name, showTitle, "Dental Practice");
 }
 
 function formatDate(iso: string): string {
@@ -214,7 +217,7 @@ export function InvoiceSheet({ data }: { data: InvoiceSheetData }) {
           <div style={{ display: "flex", alignItems: "center", gap: "5mm" }}>
             {data.clinic_logo ? <img src={data.clinic_logo} alt="" style={{ height: "12mm", maxWidth: "55mm", objectFit: "contain", display: "block" }} /> : null}
             <div>
-              <div style={{ fontSize: "18pt", fontWeight: 700 }}>{doctorLabel(data.doctor_name)}</div>
+              <div style={{ fontSize: "18pt", fontWeight: 700 }}>{doctorLabel(data.doctor_name, data.doctor_show_title !== false)}</div>
               {subtitle && <div style={{ fontSize: "9pt", color: muted, marginTop: 2 }}>{subtitle}</div>}
               <div style={{ fontSize: "8pt", color: muted, whiteSpace: "pre-line" }}>
                 {[data.clinic_name, ...contactLines].filter(Boolean).join("\n")}
@@ -277,7 +280,7 @@ export function InvoiceSheet({ data }: { data: InvoiceSheetData }) {
                 </div>
               ) : null}
               <div>
-                <div style={{ fontSize: "17pt", fontWeight: 800 }}>{doctorLabel(data.doctor_name)}</div>
+                <div style={{ fontSize: "17pt", fontWeight: 800 }}>{doctorLabel(data.doctor_name, data.doctor_show_title !== false)}</div>
                 {subtitle && <div style={{ fontSize: "9pt", opacity: 0.85, marginTop: 2 }}>{subtitle}</div>}
                 <div style={{ fontSize: "8pt", opacity: 0.85, whiteSpace: "pre-line" }}>
                   {[data.clinic_name, ...contactLines].filter(Boolean).join("\n")}
@@ -335,7 +338,7 @@ export function InvoiceSheet({ data }: { data: InvoiceSheetData }) {
           <div style={{ display: "flex", alignItems: "center", gap: "3mm" }}>
             {data.clinic_logo ? <img src={data.clinic_logo} alt="" style={{ height: "8mm", maxWidth: "40mm", objectFit: "contain", display: "block" }} /> : null}
             <div style={{ fontSize: "11pt", fontWeight: 700 }}>
-              {practice} <span style={{ fontWeight: 400, color: muted }}>· {doctorLabel(data.doctor_name)}</span>
+              {practice} <span style={{ fontWeight: 400, color: muted }}>· {doctorLabel(data.doctor_name, data.doctor_show_title !== false)}</span>
             </div>
           </div>
           <div style={{ textAlign: "right", fontSize: "8pt", color: muted, lineHeight: 1.5 }}>
@@ -395,7 +398,7 @@ export function InvoiceSheet({ data }: { data: InvoiceSheetData }) {
         {contactLines.length > 0 && (
           <div style={{ fontSize: "9pt", color: muted, marginTop: "1.5mm" }}>{contactLines.join(" · ")}</div>
         )}
-        <div style={{ fontSize: "10.5pt", marginTop: "2.5mm", color: accentDark }}>{doctorLabel(data.doctor_name)}</div>
+        <div style={{ fontSize: "10.5pt", marginTop: "2.5mm", color: accentDark }}>{doctorLabel(data.doctor_name, data.doctor_show_title !== false)}</div>
         {subtitle && <div style={{ fontSize: "9pt", color: muted, marginTop: 1, fontStyle: "italic" }}>{subtitle}</div>}
       </div>
 

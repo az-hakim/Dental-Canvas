@@ -3,8 +3,14 @@
 All notable changes to this project will be documented in this file.
 See [Release process](docs/release-process.md) for how releases are cut.
 
-## Unreleased
+## v1.5.0
 
+- **“Dr.” in front of the doctor's name is optional** — Settings → Profile has
+  a “Show “Dr.” before the name” checkbox. Switched off, the dashboard greeting,
+  every prescription template and every invoice style print the bare name (a
+  name typed as “Dr. Sarah” included); switched on, they keep the familiar
+  “Dr. Sarah”. Unset practices keep showing “Dr.”, so existing clinics' printed
+  sheets do not change on upgrade.
 - **X-ray uploads work on the hosted practice again** — the built-in image
   store serves bytes from the app's own API, which answers only for the
   signed-in clinic; the uploader and every thumbnail pointed at it without the
@@ -32,8 +38,6 @@ See [Release process](docs/release-process.md) for how releases are cut.
   and friends), drops entries pointing at another tag, and rewrites only the
   entries this release's signed packages prove. The packaging action is pinned
   at `v1.0.0` with `retryAttempts: 5` instead of moving `@v0`.
-
-## v1.5.0
 
 - **Hosted web app** — the same app now runs as a multi-tenant web service
   (Vercel), with the desktop build able to point at it from Settings → Account.

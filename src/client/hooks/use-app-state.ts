@@ -47,6 +47,8 @@ export interface BackupSchedule {
 /** Practice profile (doctor identity) shown on the dashboard and editable in Settings → Profile. */
 export interface ProfileSettings {
   doctor_name: string;
+  /** "dr" shows “Dr.” before the name everywhere; "none" leaves it off. */
+  doctor_title: string;
   doctor_qualifications: string;
   doctor_specialty: string;
   clinic_name: string;
@@ -78,6 +80,7 @@ const DEFAULT_SETTINGS: PracticeSettings = {
 
 export const DEFAULT_PROFILE: ProfileSettings = {
   doctor_name: "",
+  doctor_title: "dr",
   doctor_specialty: "Dentist",
   clinic_name: "",
   doctor_email: "",

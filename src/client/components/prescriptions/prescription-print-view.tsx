@@ -431,6 +431,7 @@ export function buildSheetData(
   rx: Prescription,
   profile: {
     doctor_name: string;
+    doctor_title?: string | null;
     doctor_qualifications?: string | null;
     doctor_specialty: string;
     doctor_license: string;
@@ -460,6 +461,7 @@ export function buildSheetData(
     clinic_logo: profile.clinic_logo ?? null,
     chamber_footer_instructions: profile.chamber_footer_instructions?.trim() || null,
     doctor_name: profile.doctor_name || "Doctor",
+    doctor_title: profile.doctor_title ?? null,
     doctor_qualifications: profile.doctor_qualifications?.trim() || null,
     doctor_specialty: profile.doctor_specialty,
     doctor_license: profile.doctor_license,

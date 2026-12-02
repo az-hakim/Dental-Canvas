@@ -55,6 +55,7 @@ export function InvoicePrintView({
           clinic_phone: s.doctor_phone ?? "",
           clinic_logo: s.clinic_logo ?? "",
           doctor_name: s.doctor_name ?? "",
+          doctor_show_title: (s.doctor_title ?? "dr") !== "none",
           doctor_specialty: s.doctor_specialty ?? "",
           doctor_license: s.doctor_license ?? "",
         });

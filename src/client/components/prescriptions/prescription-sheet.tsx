@@ -1,5 +1,6 @@
 import type { PrescriptionTemplate, PrescriptionTemplateId, RxSheetSectionKey, RxTemplateConfig } from "@/types";
 import { DOSE_SCHEDULE_LABELS, MEAL_RELATION_LABELS } from "@/types";
+import { doctorDisplayName, showsDoctorTitle } from "@/lib/doctor-name";
 
 /**
  * The prescription document itself — an A4 sheet rendered in one of several
@@ -29,6 +30,8 @@ export interface PrescriptionSheetData {
   /** Data URL of the clinic logo; rendered on every template's letterhead. */
   clinic_logo?: string | null;
   doctor_name: string;
+  /** "dr" shows “Dr.” before the name; "none" prints the name bare. */
+  doctor_title?: string | null;
   doctor_qualifications?: string | null;
   doctor_specialty?: string | null;
   doctor_license?: string | null;
@@ -356,7 +359,7 @@ export const PRESCRIPTION_TEMPLATE_REGISTRY = Object.freeze(
 
 /** Two-column body: header + left clinical stack + right Rx list + footer. */
 export function TwoColumnSheet({ data }: { data: PrescriptionSheetData }) {
-  const doctorLabel = data.doctor_name.startsWith("Dr") ? data.doctor_name : `Dr. ${data.doctor_name}`;
+  const doctorLabel = doctorDisplayName(data.doctor_name, showsDoctorTitle(data.doctor_title), "Doctor");
   const title = data.clinic_name || "Dental Practice";
   const contactParts = [data.clinic_address, data.clinic_phone].filter(Boolean);
   const GREEN = "#0e7490";
@@ -575,7 +578,7 @@ export function Watermark() {
  * pad), so the sheet doubles as a handwriting form.
  */
 export function ChamberSheet({ data }: { data: PrescriptionSheetData }) {
-  const doctorLabel = data.doctor_name.startsWith("Dr") ? data.doctor_name : `Dr. ${data.doctor_name}`;
+  const doctorLabel = doctorDisplayName(data.doctor_name, showsDoctorTitle(data.doctor_title), "Doctor");
   const title = data.clinic_name || "Dental Practice";
   const contactParts = [data.clinic_address, data.clinic_phone].filter(Boolean);
   const GREEN = "#166534";
@@ -1004,7 +1007,7 @@ function CustomMedList({ data, accent, L }: { data: PrescriptionSheetData; accen
 
 /** A practice-defined template rendered from its saved config. */
 export function CustomSheet({ data, config }: { data: PrescriptionSheetData; config: RxTemplateConfig }) {
-  const doctorLabel = data.doctor_name.startsWith("Dr") ? data.doctor_name : `Dr. ${data.doctor_name}`;
+  const doctorLabel = doctorDisplayName(data.doctor_name, showsDoctorTitle(data.doctor_title), "Doctor");
   const title = data.clinic_name || "Dental Practice";
   const contactParts = [data.clinic_address, data.clinic_phone].filter(Boolean);
   const L = data.large_print ? 1.45 : 1;
@@ -1375,7 +1378,7 @@ export function PrescriptionSheet({ data }: { data: PrescriptionSheetData }) {
   if (data.template === "two-column") return <TwoColumnSheet data={data} />;
 
   const t = isPrescriptionTemplate(data.template) ? TEMPLATES[data.template] : TEMPLATES.classic;
-  const doctorLabel = data.doctor_name.startsWith("Dr") ? data.doctor_name : `Dr. ${data.doctor_name}`;
+  const doctorLabel = doctorDisplayName(data.doctor_name, showsDoctorTitle(data.doctor_title), "Doctor");
 
   // Large-print mode scales every clinical font size (patient block, ℞,
   // medications, advice, follow-up) — not the letterhead/signature, which the

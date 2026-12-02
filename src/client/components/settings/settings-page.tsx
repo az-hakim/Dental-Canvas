@@ -31,6 +31,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ConsentTemplate } from "@/types";
 import type { Operatory, Practitioner, PractitionerRole, TreatmentType } from "@/types";
 import { fileToLogoDataUrl } from "@/lib/logo";
+import { showsDoctorTitle } from "@/lib/doctor-name";
 import { notify } from "@/lib/desktop-notify";
 import { printQrPoster } from "@/lib/print";
 import { INVOICE_STYLES, InvoiceSheet, type InvoiceStyle } from "@/components/patients/invoice-sheet";
@@ -295,6 +296,7 @@ function ProfileTab() {
     try {
       await app.updateProfile({
         doctor_name: form.doctor_name.trim(),
+        doctor_title: form.doctor_title === "none" ? "none" : "dr",
         doctor_specialty: form.doctor_specialty.trim(),
         clinic_name: form.clinic_name.trim(),
         doctor_email: form.doctor_email.trim(),
@@ -325,7 +327,7 @@ function ProfileTab() {
           Doctor profile
         </CardTitle>
         <p className="text-sm text-muted-foreground">
-          Shown on the dashboard greeting and avatar. The name appears as “Dr. &lt;name&gt;” automatically.
+          Shown on the dashboard greeting, avatar, prescriptions and invoices. Choose whether “Dr.” goes in front of the name.
         </p>
       </CardHeader>
       <CardContent>
@@ -391,6 +393,19 @@ function ProfileTab() {
               placeholder="e.g. Sarah"
               required
             />
+          </FieldGroup>
+          <FieldGroup label="Name prefix">
+            <label className="flex h-10 items-center gap-2 rounded-md border px-3 text-sm">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-[var(--primary)]"
+                checked={form.doctor_title !== "none"}
+                onChange={(e) =>
+                  setForm({ ...form, doctor_title: e.target.checked ? "dr" : "none" })
+                }
+              />
+              Show “Dr.” before the name
+            </label>
           </FieldGroup>
           <FieldGroup label="Specialty">
             <Input
@@ -1829,7 +1844,8 @@ function InvoiceStyleTab() {
     clinic_address: app.profile.clinic_address,
     clinic_phone: app.profile.doctor_phone,
     clinic_logo: app.profile.clinic_logo,
-    doctor_name: app.profile.doctor_name || "Dr. Sarah",
+    doctor_name: app.profile.doctor_name || "Sarah",
+    doctor_show_title: showsDoctorTitle(app.profile.doctor_title),
     doctor_specialty: app.profile.doctor_specialty,
     doctor_license: app.profile.doctor_license,
     style,

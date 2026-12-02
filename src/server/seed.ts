@@ -70,6 +70,9 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
  */
 export const DEFAULT_PROFILE_SETTINGS: Record<string, string> = {
   doctor_name: "",
+  // "dr" prints “Dr. <name>” on the dashboard, prescriptions and invoices;
+  // "none" prints the name bare. Optional — older installs default to "dr".
+  doctor_title: "dr",
   doctor_qualifications: "",
   doctor_specialty: "Dentist",
   clinic_name: "",

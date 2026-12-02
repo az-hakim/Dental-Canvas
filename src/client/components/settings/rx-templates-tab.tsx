@@ -245,6 +245,7 @@ function RxTemplateEditor({
       clinic_phone: app.profile.doctor_phone || "+1 555 010 2030",
       clinic_logo: app.profile.clinic_logo || null,
       doctor_name: app.profile.doctor_name || "Sarah",
+      doctor_title: app.profile.doctor_title,
       doctor_specialty: app.profile.doctor_specialty || "Dentist",
       doctor_license: app.profile.doctor_license || "DDS-102938",
       patient_name: "Jane Cooper",
