@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import type { PrescriptionTemplateId, RxTemplateConfig } from "@/types";
 import { PrescriptionSheet, type PrescriptionSheetData } from "./prescription-sheet";
 import { useTemplateChoices, type TemplateChoice } from "@/lib/prescription-layouts";
+import { useApp } from "@/context";
 
 /**
  * Template selection with WYSIWYG thumbnails: every option renders the real
@@ -57,6 +58,9 @@ export function TemplateThumbnail({
   config?: RxTemplateConfig | null;
   width?: number;
 }) {
+  // The sample sheet follows the practice's “Dr.” preference, so a thumbnail
+  // previews the same name line the real prescription prints.
+  const { profile } = useApp();
   // A4 aspect ≈ 1 : 1.414
   return (
     <div
@@ -71,7 +75,9 @@ export function TemplateThumbnail({
           transform: `scale(${width / (210 * 3.7795)})`,
         }}
       >
-        <PrescriptionSheet data={{ ...SAMPLE_DATA, template, template_config: config ?? null }} />
+        <PrescriptionSheet
+          data={{ ...SAMPLE_DATA, doctor_title: profile.doctor_title, template, template_config: config ?? null }}
+        />
       </div>
     </div>
   );
