@@ -26,8 +26,53 @@ env:
   VITE_API_BASE_URL: ${{ vars.DENTAL_CANVAS_SERVER_URL }}
 
 jobs:
+  # ── One draft release for every platform job ────────────────────────
+  # tauri-action creates the release when the tag has none yet, so the four
+  # platform jobs starting together each created their own draft for v1.5.1,
+  # splitting the assets across three releases (verify-and-publish then saw a
+  # draft holding only dmg + apk and refused to publish). Create the single
+  # draft here first and make every build job wait for it: after this point
+  # they all find the same release and only upload assets into it.
+  prepare-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the draft release, or converge on the existing one
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          tag="${GITHUB_REF_NAME}"
+          # Releases for this tag, most assets first: a re-run after the old
+          # race can see several drafts, and the one the packages already went
+          # to is the one worth keeping.
+          releases=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"${tag}\") | \"\(.id) \(.assets | length)\"" \
+            | sort -k2,2nr)
+
+          if [ -z "$releases" ]; then
+            gh release create "$tag" \
+              --draft \
+              --title "Dental Canvas $tag" \
+              --notes "Download the Dental Canvas package for your platform below. Release notes are filled in by the verify-and-publish job." \
+              --repo "${GITHUB_REPOSITORY}"
+            echo "Created draft release $tag"
+            exit 0
+          fi
+
+          keep=$(printf '%s\n' "$releases" | head -1 | cut -d' ' -f1)
+          printf '%s\n' "$releases" | while read -r id assets; do
+            [ "$id" = "$keep" ] && continue
+            echo "::warning::Deleting duplicate draft release $id ($assets assets) for $tag"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/$id"
+          done
+          echo "Using existing release $keep for $tag"
+
   # ── Windows NSIS installer (+ updater artifacts) ────────────────────
   build-windows:
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - name: Check out source
@@ -121,6 +166,7 @@ jobs:
 
   # ── Linux desktop packages (deb / rpm / AppImage) ───────────────────
   build-linux:
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -186,6 +232,7 @@ jobs:
   # (or xattr -cr) on first launch. Ad-hoc signing keeps the binary valid
   # locally; a Developer ID certificate can be added later for notarization.
   build-macos:
+    needs: prepare-release
     runs-on: macos-latest
     steps:
       - name: Check out source
@@ -249,6 +296,7 @@ jobs:
   # secrets when present; otherwise a throwaway release keystore is generated
   # in-workflow (fine for sideloading — just not for Play Store updates).
   build-android:
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -406,9 +454,10 @@ jobs:
           " "$apk"
           echo "signature block verified"
 
-      # Plain asset upload to the release the Windows job created — avoids
-      # action-gh-release's update-release flow, which the GITHUB_TOKEN may
-      # not be allowed to perform on existing releases.
+      # Plain asset upload to the single draft release prepare-release created
+      # (every build job waits for it) — avoids action-gh-release's
+      # update-release flow, which the GITHUB_TOKEN may not be allowed to
+      # perform on existing releases.
       - name: Upload APK to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -580,8 +629,10 @@ jobs:
 
   # ── Verify & publish ────────────────────────────────────────────────────────────
   # The stale-UI incident (v1.4.4: an installer that silently shipped an old
-  # frontend) is only catchable by opening the packages and comparing. Every
-  # build job above creates a DRAFT release; this job extracts each desktop
+  # frontend) is only catchable by opening the packages and comparing.
+  # prepare-release created the one DRAFT release every build job uploaded
+  # into (v1.5.1 failed because each platform job created its own, so no
+  # release ever held all the packages); this job extracts each desktop
   # package and asserts the embedded frontend hashes match a fresh build of
   # the tagged commit, then flips the release live. A bad package can never
   # reach users.
