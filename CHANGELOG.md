@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 See [Release process](docs/release-process.md) for how releases are cut.
 
+## v1.5.2
+
+- **Every package ships in one release again** — the v1.5.1 run had the
+  Windows, macOS and Linux jobs each find no release for the tag and create
+  their own draft, so the installers split across three releases and the
+  verify step refused a release missing the Windows and Linux packages. A
+  first job now creates the single draft and every platform job uploads into
+  it, deleting any duplicate drafts a re-run finds. No change to the app
+  itself.
+
 ## v1.5.1
 
 - **Prescription template thumbnails follow the “Dr.” setting** — the
