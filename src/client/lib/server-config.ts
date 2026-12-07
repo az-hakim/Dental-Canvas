@@ -7,7 +7,7 @@
  * session. The boot code awaits `loadServerConfig()` before mounting the app.
  */
 
-import { apiBaseUrl } from "./api-base";
+import { apiBaseUrl, hostedBaseUrl, isTauriShell } from "./api-base";
 import { configureCloud } from "./supabase";
 
 export interface ServerConfig {
@@ -51,22 +51,26 @@ export function configReachable(): boolean {
 }
 
 /**
- * True when this app owns a local store that the device sync engine can sync
- * to the cloud.
+ * True when this app owns a local store that the sync engine can sync to the
+ * account's cloud database.
  *
- * A hosted (multi-tenant) deployment keeps every record in the server's
- * database for the signed-in clinic, and all reads/writes already go through
- * `api()` with the session token. There is no device copy to sync, so the
- * engine must not start there: its only effect is polling the local
- * `/api/sync/*` routes, which the tenant middleware answers with 401.
+ * A Tauri install always does: it works in its bundled database (paired with a
+ * hosted practice or standalone) and syncs in the background. A browser on a
+ * hosted deployment does not — every record already lives in the server's
+ * database for the signed-in clinic, and all reads/writes go through `api()`
+ * with the session token.
  */
 export function deviceSyncEnabled(): boolean {
-  return !authRequired();
+  // A Tauri shell always has its own database, even when it is paired with the
+  // hosted practice — that is what makes the app usable offline. A browser on a
+  // hosted deployment keeps everything in the server database instead.
+  return isTauriShell() || !authRequired();
 }
 
-/** Fetch the deployment config once, before the app mounts. */
-export async function loadServerConfig(): Promise<ServerConfig> {
-  const base = apiBaseUrl();
+async function fetchConfig(base: string): Promise<{
+  body: Partial<ServerConfig> | null;
+  reachable: boolean;
+}> {
   const controller = new AbortController();
   // AbortSignal.timeout is not in every desktop webview yet.
   const timer = setTimeout(() => controller.abort(), 6000);
@@ -76,18 +80,49 @@ export async function loadServerConfig(): Promise<ServerConfig> {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
-    const body = res.ok ? ((await res.json()) as Partial<ServerConfig>) : null;
-    const signIn =
-      body?.signIn?.url && body.signIn.anonKey
-        ? { url: body.signIn.url, anonKey: body.signIn.anonKey }
-        : null;
-    // A malformed answer must not open the app: only an explicit false does.
-    config = { authRequired: body?.authRequired !== false, signIn, reachable: res.ok };
+    return {
+      body: res.ok ? ((await res.json()) as Partial<ServerConfig>) : null,
+      reachable: res.ok,
+    };
   } catch {
-    config = unreachable();
+    return { body: null, reachable: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function signInFrom(body: Partial<ServerConfig> | null): ServerConfig["signIn"] {
+  return body?.signIn?.url && body.signIn.anonKey
+    ? { url: body.signIn.url, anonKey: body.signIn.anonKey }
+    : null;
+}
+
+/** Fetch the deployment config once, before the app mounts. */
+export async function loadServerConfig(): Promise<ServerConfig> {
+  const local = await fetchConfig(apiBaseUrl());
+  const signIn = signInFrom(local.body);
+
+  if (isTauriShell()) {
+    // Offline-first: the bundled backend answers for practice data, so this
+    // shell never gates the app behind a session. The paired hosted practice
+    // (when there is one) still supplies the sign-in provider, because its
+    // account is what the sync engine authorises with.
+    config = { authRequired: false, signIn, reachable: local.reachable };
+    const hosted = hostedBaseUrl();
+    if (hosted) {
+      const remote = await fetchConfig(hosted);
+      const remoteSignIn = signInFrom(remote.body);
+      if (remoteSignIn) config.signIn = remoteSignIn;
+    }
+  } else {
+    // A malformed answer must not open the app: only an explicit false does.
+    config = {
+      authRequired: local.body?.authRequired !== false,
+      signIn,
+      reachable: local.reachable,
+    };
+  }
+
   if (config.signIn) configureCloud(config.signIn);
   return config;
 }

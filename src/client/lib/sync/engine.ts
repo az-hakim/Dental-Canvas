@@ -16,13 +16,7 @@
  */
 import { SYNC_TABLES } from "../../../shared/sync-schema";
 import { cursorFromRow } from "./cloud";
-import type {
-  CloudSyncAdapter,
-  LocalSyncApi,
-  SyncCursor,
-  SyncPhase,
-  SyncStatus,
-} from "./types";
+import type { CloudSyncAdapter, LocalSyncApi, SyncCursor, SyncStatus } from "./types";
 
 const DEVICE_FLAG_PREFIX = "dental-canvas:sync-initialized:";
 const MAX_PUSH_PAGES = 40;
@@ -109,6 +103,19 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
   let stopped = false;
   let unsubscribeRealtime: (() => void) | null = null;
   let started = false;
+  /** Rows applied to the local store during the current cycle. */
+  let appliedRows = 0;
+
+  /**
+   * Tell the shell that the local practice changed underneath it. A pull can
+   * bring the web app's patients and appointments onto this device while a
+   * screen is already open; without this it would keep showing its old data
+   * until the window regained focus.
+   */
+  function signalApplied(): void {
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(new CustomEvent("dental-canvas:sync-applied"));
+  }
 
   function setStatus(patch: Partial<SyncStatus>): void {
     status = { ...status, ...patch };
@@ -146,10 +153,11 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
         if (page.rows.length > 0) {
           const echo = await opts.cloud.pushUpserts(spec.name, page.rows);
           if (echo.length > 0) {
-            await opts.local.apply(
+            const result = await opts.local.apply(
               echo.map((row) => ({ entity: spec.name, op: "upsert" as const, row })),
               { push: true },
             );
+            appliedRows += result.applied;
           }
         }
         if (page.next_after === null) break;
@@ -211,10 +219,11 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
           }
           const echo = await opts.cloud.softDelete(change.entity, [change.sync_id]);
           if (echo.length > 0) {
-            await opts.local.apply(
+            const result = await opts.local.apply(
               echo.map((row) => ({ entity: change.entity, op: "delete" as const, row })),
               { push: true },
             );
+            appliedRows += result.applied;
           }
           await opts.local.ack(ids, true);
           continue;
@@ -266,10 +275,11 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
           throw err;
         }
         if (echo.length > 0) {
-          await opts.local.apply(
+          const result = await opts.local.apply(
             echo.map((row) => ({ entity: change.entity, op: "upsert" as const, row })),
             { push: true },
           );
+          appliedRows += result.applied;
         }
         await opts.local.ack(ids, true);
       }
@@ -296,6 +306,7 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
           })),
           { cursors: { [spec.name]: nextCursor } },
         );
+        appliedRows += result.applied;
         if (result.deferred > 0) {
           // Keep the cursor at the previous page; parents will be present on
           // the next cycle because tables are pulled in dependency order.
@@ -314,6 +325,7 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
       return;
     }
     setStatus({ phase: "syncing", error: null });
+    appliedRows = 0;
     try {
       await ensureInitialized();
       await pushPending();
@@ -325,6 +337,7 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
         pending: meta.pending_changes,
         error: null,
       });
+      if (appliedRows > 0) signalApplied();
       retry = 0;
     } catch (err) {
       const message = friendlySyncError(err);
@@ -438,7 +451,3 @@ export function createSyncEngine(opts: SyncEngineOptions): SyncEngine {
   };
 }
 
-/** Phases that mean "no cloud account in use". */
-export function isSignedOutPhase(phase: SyncPhase): boolean {
-  return phase === "signed-out" || phase === "unavailable";
-}

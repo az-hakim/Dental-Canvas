@@ -32,6 +32,8 @@ import {
 } from "./lib/account-mode";
 import { readSyncOptions } from "./lib/sync/options";
 import { deviceSyncEnabled } from "./lib/server-config";
+import { hostedBaseUrl, isTauriShell } from "./lib/api-base";
+import { createHostedSyncAdapter } from "./lib/sync/hosted";
 import { useSyncOptions } from "./hooks/use-sync-options";
 import { onDataChanged } from "./lib/data-change-signal";
 import { httpLocalSyncApi } from "./lib/sync/local-api";
@@ -126,10 +128,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const startEngine = useCallback((nextUser: User) => {
     if (!client) return;
-    // Hosted deployment: the clinic's data lives in the server database and
-    // every request carries the session token (see lib/api.ts), so this device
-    // has nothing to sync. Starting the engine there only polls `/api/sync/*`
-    // without a token and paints a "Sync problem" the doctor cannot fix.
+    // A browser on a hosted deployment keeps its records in the server database
+    // and every request carries the session token (see lib/api.ts), so it has
+    // nothing to sync. A Tauri shell does have a device copy to sync.
     if (!deviceSyncEnabled()) return;
     if (engineRef.current && engineUserIdRef.current === nextUser.id) return;
     if (engineRef.current) {
@@ -141,10 +142,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       engineRef.current = null;
       engineUserIdRef.current = null;
     }
+    // A desktop install paired with a hosted practice syncs with that
+    // practice's own database (the web app's records); standalone builds keep
+    // using their Supabase project as before.
+    const hosted = isTauriShell() ? hostedBaseUrl() : "";
+    const cloud = hosted
+      ? createHostedSyncAdapter({ baseUrl: hosted, client, userId: nextUser.id })
+      : createSupabaseSyncAdapter(client, nextUser.id);
     const engine = createSyncEngine({
       userId: nextUser.id,
       local: httpLocalSyncApi,
-      cloud: createSupabaseSyncAdapter(client, nextUser.id),
+      cloud,
       // Settings → Cloud sync can pause background traffic; "Sync now" and
       // the initial sync on sign-in still run.
       autoSync: () => readSyncOptions().autoSync,

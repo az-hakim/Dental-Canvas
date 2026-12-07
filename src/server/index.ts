@@ -76,9 +76,13 @@ import {
 import { syncTable } from "../shared/sync-schema";
 import {
   ackChanges,
+  applyCloudChanges,
   applyRemoteChanges,
   claimSyncOwner,
   ensureSyncReady,
+  getCloudChanges,
+  getCloudState,
+  getCloudTimestamps,
   getLocalDataSummary,
   getPendingChanges,
   getSnapshotChunk,
@@ -2068,6 +2072,51 @@ async function findAppointmentConflict(
   return `${who} is already booked at ${at} with ${roomOrDoctor}. Overlapping appointments in the same chair or with the same practitioner are not allowed.`;
 }
 
+/**
+ * Undo a just-inserted appointment when the conflict check it passed has been
+ * overtaken: two submissions for the same slot both read an empty chair before
+ * either one writes. The earlier row (lower id) keeps the slot; the later one
+ * is removed and reported as a conflict instead of double-booking the chair.
+ * The predicates match findAppointmentConflict, so an appointment that check
+ * would have allowed is never removed here.
+ */
+async function releaseIfSlotTaken(
+  appointmentId: number,
+  operatoryId: number,
+  startTime: string,
+  endTime: string,
+  practitionerId: number | null,
+): Promise<boolean> {
+  const taken = await get<{ id: number }>(
+    `SELECT a.id FROM appointments a
+     WHERE a.id != ? AND a.start_time < ? AND a.end_time > ?
+       AND a.status NOT IN ('cancelled', 'no_show') AND a.kind = 'patient'
+       AND (a.operatory_id = ? OR (? IS NOT NULL AND a.practitioner_id = ?))
+     ORDER BY a.id LIMIT 1`,
+    [appointmentId, endTime, startTime, operatoryId, practitionerId, practitionerId],
+  );
+  if (!taken) return false;
+  await run("DELETE FROM appointments WHERE id = ?", [appointmentId]);
+  return true;
+}
+
+/**
+ * Store an invoice's line-item total and keep its status honest. An edited
+ * invoice that was paid can end up owed again (a line was added) or settled
+ * (a line was removed); 'void' invoices are left alone.
+ */
+async function setInvoiceTotal(invoiceId: number, total: number): Promise<void> {
+  const amount = Math.round(total * 100) / 100;
+  await run(
+    `UPDATE invoices SET total = ?,
+       status = CASE WHEN status IN ('open', 'paid')
+                     THEN CASE WHEN ? > 0 AND amount_paid >= ? THEN 'paid' ELSE 'open' END
+                     ELSE status END
+     WHERE id = ?`,
+    [amount, amount, amount, invoiceId],
+  );
+}
+
 /** Conflict probe endpoint — the agenda calls it while editing, before save. */
 app.post("/api/appointments/check-conflict", async (c) => {
   const parsed = await parseJson(
@@ -2166,6 +2215,18 @@ app.post("/api/appointments", async (c) => {
       d.notes ?? null,
     ],
   );
+  if (
+    (d.kind ?? "patient") === "patient" &&
+    (await releaseIfSlotTaken(
+      Number(result.lastInsertRowid),
+      d.operatory_id,
+      d.start_time,
+      d.end_time,
+      d.practitioner_id ?? null,
+    ))
+  ) {
+    return c.json({ error: "That slot was just taken. Pick another time." }, 409);
+  }
   const row = await get(`${APPT_SELECT} WHERE a.id = ?`, [result.lastInsertRowid]);
   return c.json({ appointment: row }, 201);
 });
@@ -2359,10 +2420,11 @@ app.post("/api/treatment-plan-items/:id/invoice", async (c) => {
     "INSERT INTO invoice_items (invoice_id, treatment_type_id, treatment_plan_item_id, description, quantity, unit_price, sort_order) VALUES (?, ?, ?, ?, 1, ?, ?)",
     [invoiceId, item.treatment_type_id, id, description || "Treatment", item.fee, (maxOrder?.m ?? -1) + 1],
   );
-  await run(
-    "UPDATE invoices SET total = (SELECT COALESCE(SUM(quantity * unit_price), 0) FROM invoice_items WHERE invoice_id = ?) WHERE id = ?",
-    [invoiceId, invoiceId],
+  const totals = await get<{ t: number }>(
+    "SELECT COALESCE(SUM(quantity * unit_price), 0) AS t FROM invoice_items WHERE invoice_id = ?",
+    [invoiceId],
   );
+  await setInvoiceTotal(invoiceId, Number(totals?.t ?? 0));
   const inv = await get(
     "SELECT *, total - amount_paid AS balance FROM invoices WHERE id = ?",
     [invoiceId],
@@ -2530,7 +2592,7 @@ app.put("/api/invoices/:id/items", async (c) => {
       [id, item.treatment_type_id ?? null, item.description, qty, item.unit_price, i],
     );
   }
-  await run("UPDATE invoices SET total = ? WHERE id = ?", [Math.round(total * 100) / 100, id]);
+  await setInvoiceTotal(id, total);
   const row = await get("SELECT *, total - amount_paid AS balance FROM invoices WHERE id = ?", [id]);
   return c.json({ invoice: row });
 });
@@ -2550,14 +2612,23 @@ app.post("/api/invoices/:id/payments", async (c) => {
   if (!parsed.ok) return c.json({ error: parsed.error }, 400);
   const invoice = await get("SELECT id, total, amount_paid FROM invoices WHERE id = ?", [id]);
   if (!invoice) return c.json({ error: "Not found" }, 404);
-  const newPaid = Math.round(((invoice.amount_paid as number) + parsed.data.amount) * 100) / 100;
-  if (newPaid > (invoice.total as number) + 0.001) {
-    return c.json({ error: "Payment exceeds the outstanding balance" }, 400);
-  }
-  await run(
+  // Record the payment first, then take amount_paid from the ledger. Adding to
+  // the amount_paid we just read loses one of two payments taken at the same
+  // moment (front desk and card terminal), leaving a paid invoice looking open.
+  const entry = await run(
     "INSERT INTO invoice_payments (invoice_id, amount, method, note) VALUES (?, ?, ?, ?)",
     [id, parsed.data.amount, parsed.data.method ?? "cash", parsed.data.note ?? null],
   );
+  const sumRow = await get<{ s: number }>(
+    "SELECT COALESCE(SUM(amount), 0) AS s FROM invoice_payments WHERE invoice_id = ?",
+    [id],
+  );
+  const newPaid = Math.round(Number(sumRow?.s ?? 0) * 100) / 100;
+  if (newPaid > (invoice.total as number) + 0.001) {
+    // Undo this entry: a concurrent payment may have filled the balance first.
+    await run("DELETE FROM invoice_payments WHERE id = ?", [entry.lastInsertRowid]);
+    return c.json({ error: "Payment exceeds the outstanding balance" }, 400);
+  }
   await run(
     "UPDATE invoices SET amount_paid = ?, status = CASE WHEN ? >= total THEN 'paid' ELSE status END WHERE id = ?",
     [newPaid, newPaid, id],
@@ -2575,9 +2646,13 @@ app.delete("/api/invoices/:id/payments/:paymentId", async (c) => {
   if (!r.changes) return c.json({ error: "Not found" }, 404);
   const sumRow = await get("SELECT COALESCE(SUM(amount), 0) AS s FROM invoice_payments WHERE invoice_id = ?", [id]);
   const paid = Math.round((sumRow?.s as number) * 100) / 100;
+  // Removing the last payment of a settled invoice has to reopen it. The old
+  // CASE read `amount_paid` as the value before the update, so a paid invoice
+  // kept status 'paid' with the full balance outstanding and dropped out of
+  // the balances report.
   await run(
-    "UPDATE invoices SET amount_paid = ?, status = CASE WHEN amount_paid > 0 AND amount_paid < total THEN 'open' WHEN amount_paid >= total THEN 'paid' ELSE status END WHERE id = ?",
-    [paid, id],
+    "UPDATE invoices SET amount_paid = ?, status = CASE WHEN status = 'paid' AND ? < total THEN 'open' ELSE status END WHERE id = ?",
+    [paid, paid, id],
   );
   const row = await get("SELECT *, total - amount_paid AS balance FROM invoices WHERE id = ?", [id]);
   return c.json({ invoice: row });
@@ -5609,6 +5684,9 @@ app.get("/api/public/booking/:token/slots", async (c) => {
   return c.json({ slots, operatory_id: operatory.id, duration });
 });
 
+/** Bookings one public link may take in ten minutes (see the route below). */
+const BOOKING_LIMIT = 20;
+
 const PublicBookingInput = z.object({
   first_name: z.string().min(1).max(60),
   last_name: z.string().min(1).max(60),
@@ -5623,6 +5701,20 @@ app.post("/api/public/booking/:token", async (c) => {
   await ensureSeeded();
   const link = await loadActiveBookingLink(c.req.param("token"));
   if (!link) return c.json({ error: "This booking link is not available" }, 404);
+  // The only write path without a session. The link is meant to sit on a public
+  // website, so anyone who finds it could otherwise fill the practice with fake
+  // patients and appointments; a small per-link cap stops a flood while a busy
+  // day stays far below it.
+  const recent = await get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM booking_requests WHERE link_id = ? AND created_at >= datetime('now', '-10 minutes')",
+    [link.id],
+  );
+  if ((recent?.n ?? 0) >= BOOKING_LIMIT) {
+    return c.json(
+      { error: "Too many bookings are coming in right now. Please call the practice instead." },
+      429,
+    );
+  }
   const parsed = await parseJson(c, PublicBookingInput);
   if (!parsed.ok) return c.json({ error: parsed.error }, 400);
   const d = parsed.data;
@@ -5683,6 +5775,19 @@ app.post("/api/public/booking/:token", async (c) => {
      VALUES (?, ?, ?, ?, ?, ?, 'scheduled', 'patient', ?)`,
     [patientId, link.practitioner_id, operatory.id, d.treatment_type_id ?? link.treatment_type_id ?? null, d.start_time, endDate, d.notes ?? null],
   );
+  // Two patients can be on the booking page at once; the slot check above ran
+  // before either row existed. The later of the two gives way.
+  if (
+    await releaseIfSlotTaken(
+      Number(appt.lastInsertRowid),
+      operatory.id,
+      d.start_time,
+      endDate,
+      link.practitioner_id ?? null,
+    )
+  ) {
+    return c.json({ error: "Sorry, that slot was just taken — please pick another." }, 409);
+  }
   await run(
     `INSERT INTO booking_requests (link_id, appointment_id, first_name, last_name, phone, email, start_time, treatment_type_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -5826,6 +5931,82 @@ app.post("/api/sync/wipe", async (c) => {
   if (!parsed.ok) return c.json({ error: parsed.error }, 400);
   await wipeLocalData();
   return c.json({ ok: true });
+});
+
+// ── Device sync: desktop ↔ the practice's own database ─────────────
+//
+// The desktop app works in its local database and syncs with the hosted
+// practice, so a clinic sees the same patients, appointments and records in
+// the browser and in the installed app — and keeps working when the network
+// is down. These routes expose the practice database as a change feed; the
+// tenant middleware scopes every call to the signed-in clinic.
+
+app.get("/api/device-sync/changes", async (c) => {
+  const entity = c.req.query("entity") ?? "";
+  if (!syncTable(entity)) return c.json({ error: `Unknown sync table: ${entity}` }, 400);
+  const cursorUpdatedAt = c.req.query("cursor_updated_at") ?? "";
+  const cursorSyncId = c.req.query("cursor_sync_id") ?? "";
+  const limit = Math.min(Math.max(intParam(c.req.query("limit")) ?? 500, 1), 1000);
+  const page = await getCloudChanges(
+    entity,
+    cursorUpdatedAt
+      ? { updated_at: cursorUpdatedAt, sync_id: cursorSyncId || null }
+      : null,
+    limit,
+  );
+  return c.json(page);
+});
+
+app.get("/api/device-sync/timestamps", async (c) => {
+  const entity = c.req.query("entity") ?? "";
+  if (!syncTable(entity)) return c.json({ error: `Unknown sync table: ${entity}` }, 400);
+  const ids = (c.req.query("sync_ids") ?? "").split(",").filter(Boolean);
+  return c.json({ rows: await getCloudTimestamps(entity, ids) });
+});
+
+app.get("/api/device-sync/state", async (c) => {
+  return c.json(await getCloudState());
+});
+
+const DeviceSyncApplyInput = z.object({
+  changes: z
+    .array(
+      z.object({
+        entity: z.string().min(1),
+        op: z.enum(["upsert", "delete"]),
+        row: z.record(z.unknown()),
+      }),
+    )
+    .max(1000),
+});
+
+app.post("/api/device-sync/apply", async (c) => {
+  const parsed = await parseJson(c, DeviceSyncApplyInput);
+  if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+  for (const change of parsed.data.changes) {
+    if (!syncTable(change.entity)) {
+      return c.json({ error: `Unknown sync table: ${change.entity}` }, 400);
+    }
+    if (typeof change.row.sync_id !== "string" || change.row.sync_id.length === 0) {
+      return c.json({ error: `A change to ${change.entity} has no sync_id` }, 400);
+    }
+  }
+  const result = await applyCloudChanges(parsed.data.changes);
+  if (result.missing > 0) {
+    // Refuse the acknowledgement: the device keeps these rows queued and
+    // retries once the parent record has synced. They are never lost.
+    return c.json(
+      {
+        error:
+          "Some records could not be applied yet because a related record has not synced. They stay queued and will be retried.",
+        code: "parent_missing",
+        applied: result.applied,
+        missing: result.missing,
+      },
+      409,
+    );
+  }
+  return c.json(result);
 });
 
 /** Booking requests feed (for the front desk) — newest first. */

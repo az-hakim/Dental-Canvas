@@ -120,11 +120,12 @@ The packaging action is pinned by tag (`tauri-apps/tauri-action@v1.0.0`), not
 `@v0`, so a release builds with the action it was tested against; bump it
 deliberately.
 
-The desktop installers are one flavor: the app asks on first launch whether the
-practice lives on this computer or in the hosted deployment, and writes
-`dental-canvas:api-base` accordingly (see `src/client/components/account/auth-gate.tsx`).
-A second, hosted-only flavor would need its own updater channel: the feed is
-keyed by platform, not by flavor, so two flavors in one feed would push
+The desktop installers are one flavor: every install keeps the practice on the
+computer and syncs with the hosted deployment it is paired with
+(`dental-canvas:api-base`, see `src/client/lib/api-base.ts`). A standalone
+install leaves that value empty and syncs with its own Supabase project
+instead. A second, hosted-only flavor would need its own updater channel: the
+feed is keyed by platform, not by flavor, so two flavors in one feed would push
 whichever built last onto everybody.
 
 ## v1.4.20 (in progress)

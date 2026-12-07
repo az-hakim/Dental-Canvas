@@ -20,6 +20,16 @@ const STORAGE_KEY = "dental-canvas:api-base";
  * existing install pointed at the hosted practice anyway.
  */
 
+/**
+ * True inside a Tauri webview (desktop or mobile), where a backend is bundled
+ * with the app. Such a shell always keeps practice data in that local database
+ * and syncs with the hosted practice, so it never sends data calls to a remote
+ * API.
+ */
+export function isTauriShell(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
 function env(name: string): string | undefined {
   const value = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.[name];
   return value?.trim() || undefined;
@@ -55,10 +65,26 @@ export function savedApiBaseUrl(): string | null {
 }
 
 /**
- * The saved override when there is one — a server URL, or "" for this
- * computer's own database — else the URL the build was compiled with.
+ * Where practice-data requests go.
+ *
+ * A Tauri install always answers from its own bundled database (see
+ * offline/activate) so the clinic keeps working offline; the hosted practice
+ * is reached by the sync engine (./sync/hosted) instead of by every request.
+ * A browser talks to the deployment that served it, or to the saved server.
  */
 export function apiBaseUrl(): string {
+  if (isTauriShell()) return "";
+  return savedApiBaseUrl() ?? buildTimeApiBaseUrl();
+}
+
+/**
+ * The hosted practice this install is paired with, or "" when it has none.
+ *
+ * This is the address saved in Settings → Account → Server connection, else the
+ * one the installer was built with. It supplies the sign-in provider and the
+ * sync endpoint; it is never the data plane of a Tauri shell.
+ */
+export function hostedBaseUrl(): string {
   return savedApiBaseUrl() ?? buildTimeApiBaseUrl();
 }
 
@@ -76,10 +102,3 @@ export function setApiBaseUrl(url: string | null): void {
   }
 }
 
-/**
- * Signature in the app can read the current server without importing React.
- * Used by Settings to show what this install is connected to.
- */
-export function currentApiBaseUrl(): string {
-  return apiBaseUrl();
-}

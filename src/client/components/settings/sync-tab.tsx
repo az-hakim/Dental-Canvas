@@ -111,9 +111,10 @@ export function SyncTab() {
             <RefreshCw className="h-4 w-4" /> Sync status
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Your practice data is copied to your own Supabase project and pulled onto
-            every device you sign in on. This device is always the source of truth while
-            you work, so the clinic never waits on the network.
+            Your practice data is synced with your clinic's cloud database — the same
+            records the web app shows — and pulled onto every device you sign in on.
+            This device is always the source of truth while you work, so the clinic
+            never waits on the network.
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -237,8 +238,8 @@ export function SyncTab() {
             <ShieldCheck className="h-4 w-4" /> What syncs
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            All {SYNC_TABLES.length} record types of practice data sync to your Supabase
-            project, readable only by your signed-in account (row-level security).
+            All {SYNC_TABLES.length} record types of practice data sync to your practice's
+            cloud database, readable only by your signed-in account.
           </p>
         </CardHeader>
         <CardContent className="space-y-3">

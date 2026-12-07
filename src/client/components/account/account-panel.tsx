@@ -13,8 +13,11 @@ import {
 import { api } from "@/api";
 import { useAuth } from "@/auth";
 import { useSyncStatus } from "@/hooks/use-sync-status";
+import { hostedBaseUrl, isTauriShell } from "@/lib/api-base";
 import { deviceSyncEnabled } from "@/lib/server-config";
+import { supabase } from "@/lib/supabase";
 import { httpLocalSyncApi } from "@/lib/sync/local-api";
+import { wipeHostedPractice } from "@/lib/sync/hosted";
 import { toast } from "@/components/ui/toast";
 import { ServerConnectionCard } from "./server-connection-card";
 import { Button } from "@/components/ui/button";
@@ -44,6 +47,9 @@ export function AccountPanel() {
   // no device copy — the "this device" wording would describe something that
   // does not exist here.
   const hosted = !deviceSync;
+  // A paired desktop install keeps a device copy, but its practice records also
+  // live on the hosted server — deleting the practice has to reach both.
+  const pairedHosted = !hosted && isTauriShell() && hostedBaseUrl() !== "";
   const [form, setForm] = useState<"signup" | "signin" | null>(null);
   const [signOutRemoveOpen, setSignOutRemoveOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -216,14 +222,19 @@ export function AccountPanel() {
     setBusy(true);
     setError(null);
     try {
-      if (hosted) {
+      if (hosted || pairedHosted) {
         // Delete the practice's records first: removing only the sign-in would
         // leave them stranded in the server database with nobody able to reach
         // them. If the account provider then refuses, the records are still
         // gone — say so plainly instead of reporting a failed deletion.
-        await api("POST", "/api/practice/wipe", { confirm: "DELETE" });
+        if (pairedHosted) {
+          if (!supabase) throw new Error("Sign in again before deleting the practice.");
+          await wipeHostedPractice({ baseUrl: hostedBaseUrl(), client: supabase });
+        } else {
+          await api("POST", "/api/practice/wipe", { confirm: "DELETE" });
+        }
         try {
-          await auth.deleteAccount(false);
+          await auth.deleteAccount(pairedHosted ? removeLocalOnDelete : false);
           toast.success("Your practice records and sign-in were deleted.");
         } catch {
           await auth.signOut().catch(() => undefined);
@@ -258,7 +269,7 @@ export function AccountPanel() {
           <p className="text-sm text-muted-foreground">
             {hosted
               ? "Your practice data is stored in this clinic's database on the server, so every device that signs in sees the same patients, appointments and records."
-              : "Your data is backed up to Supabase and synced across the devices you sign in on. This device stays fully usable offline."}
+              : "Your data is synced with your practice's cloud database — the same records the web app shows — and across the devices you sign in on. This device stays fully usable offline."}
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -367,10 +378,10 @@ export function AccountPanel() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
             <ShieldAlert className="h-4 w-4" />
-            {hosted ? "Delete practice and account" : "Delete cloud account"}
+            {hosted || pairedHosted ? "Delete practice and account" : "Delete cloud account"}
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            {hosted
+            {hosted || pairedHosted
               ? "Permanently deletes every record stored for this practice on the server (patients, appointments, billing, prescriptions) and then your sign-in. This cannot be undone."
               : "Permanently deletes your Supabase account and every synced row (patients, appointments, billing, prescriptions). This cannot be undone."}
           </p>
@@ -432,7 +443,7 @@ export function AccountPanel() {
           <DialogHeader>
             <DialogTitle>Delete your cloud account and data?</DialogTitle>
             <DialogDescription>
-              {hosted
+              {hosted || pairedHosted
                 ? "Every patient, appointment, billing and clinical record for this practice is deleted from the server, then your sign-in is removed. This cannot be undone. Type DELETE to confirm."
                 : "Your Supabase account and all synced practice data are permanently deleted. This cannot be undone. Type DELETE to confirm."}
             </DialogDescription>

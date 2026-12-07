@@ -140,21 +140,25 @@ same redirect.
 - **Outbox:** SQL triggers on every syncable local table queue inserts,
   updates and deletes. Existing routes and the local schema's integer ids are
   untouched.
-- **Push:** the client pushes the coalesced queue to Supabase with the anon key
-  + RLS. Idempotent upserts are keyed by the row's `sync_id` (UUID), so an
-  interrupted sync can safely resume.
-- **Pull:** each table has an `(user_id, updated_at)` cursor. Pages are pulled
-  in parent→child order and applied locally, resolving `*_sync_id` foreign keys
-  back to local integer ids.
+- **Push:** the client pushes the coalesced queue to the account's cloud
+  database — a paired install to the practice server's `/api/device-sync/*`
+  with its session, a standalone build to Supabase with the anon key + RLS.
+  Idempotent upserts are keyed by the row's `sync_id` (UUID), so an interrupted
+  sync can safely resume.
+- **Pull:** each table has an `updated_at` cursor. Pages are pulled in
+  parent→child order and applied locally, resolving `*_sync_id` foreign keys
+  back to local integer ids. Deletions come from the same page as tombstones, so
+  a device hears about rows that are gone.
 - **Realtime:** a subscription nudges an early pull; the pull is authoritative.
   A slow 60-second poll covers networks where Realtime is blocked.
 - **Conflicts:** last-write-wins using the cloud's server-assigned
   `updated_at`. A device with unsynced edits keeps its newer edit and pushes
   later; the losing version is written to the local `sync_conflicts` table
   (never silently dropped).
-- **Deletes:** soft in the cloud (`deleted_at`) so they propagate. The local
-  store keeps its existing hard-delete behaviour plus a tombstone, so a stale
-  device cannot resurrect a deleted row.
+- **Deletes:** the practice database deletes hard (so the web app stops
+  showing the row) and records it in `sync_deleted_rows`, which is what other
+  devices pull; Supabase marks `deleted_at` instead. Either way the local store
+  keeps a tombstone, so a stale device cannot resurrect a deleted row.
 - **First sync:** an empty cloud account receives everything local; a fresh
   device pulls the account down (its first-run seed rows are cleared first so
   nothing duplicates); a device with offline-created practice data merges by
@@ -264,20 +268,36 @@ Public links stay public: online-booking and prescription-share tokens are
 indexed in a control table (`dc_public_tokens`) when minted, so an
 unauthenticated visitor is routed to the right clinic and nothing else.
 
-#### The desktop app is a shell over the web app
+#### The desktop app works offline and syncs with the web practice
 
 The released installers are built with
 `VITE_API_BASE_URL=https://dentalcanvas-web.vercel.app` (the
-`DENTAL_CANVAS_SERVER_URL` repository variable in CI), so the native app signs
-in with the same account as the web app and reads and writes the hosted
-practice. With a server URL configured the bundled SQLite backend is not
-started at all: there is no device database, the window paints immediately and
-Settings → Backup manages the practice's snapshots instead of a local store.
+`DENTAL_CANVAS_SERVER_URL` repository variable in CI), which pairs them with
+the hosted practice. The native app signs in with the same account as the web
+app, and signs in against that deployment's own Supabase project.
 
-**Settings → Account → Server connection** can point an install at a different
-server, or clear the URL to run its own local backend again; clearing it
-reloads and the offline backend starts. Sign-in follows the server's answer,
-not the URL, so a desktop pointed at a hosted practice always signs in.
+Every Tauri install runs its bundled SQLite backend, paired or not: the
+interface and the practice database live on this computer, so the clinic keeps
+working with no internet. When the doctor is signed in, the sync engine
+exchanges changes with the practice's server through
+`/api/device-sync/*` — the same rows the browser shows:
+
+- local writes queue in the outbox and are pushed when the network is there;
+- rows the web app creates or edits are pulled by `updated_at` cursor;
+- a delete is a hard delete on the server plus a tombstone in
+  `sync_deleted_rows`, so it reaches the other devices and never resurrects;
+- the first sync on a fresh device pulls the practice down (its seed rows are
+  cleared first); a device with offline-created records merges by `sync_id`.
+
+Sign-out stops the sync but keeps the device's rows and queued edits. A
+standalone build (`VITE_API_BASE_URL` unset, or cleared in Settings) keeps
+using its Supabase project as the sync target instead.
+
+**Settings → Account → Server connection** points an install at a different
+hosted practice, or clears the URL to run without one. Clearing it reloads and
+the app continues in its local database; sync starts when a hosted practice is
+configured and the doctor signs in. The sign-in provider always comes from that
+practice's server (`GET /api/config`), not from the address in the bundle.
 
 ## Project layout
 

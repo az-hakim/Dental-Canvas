@@ -3,6 +3,34 @@
 All notable changes to this project will be documented in this file.
 See [Release process](docs/release-process.md) for how releases are cut.
 
+## Unreleased
+
+- **The desktop app works offline and syncs with the web practice** — a
+  released install is paired with the hosted practice, but it now runs its own
+  local database instead of sending every request to the server. The doctor
+  keeps registering patients, booking appointments and writing records with no
+  internet; when the connection is back (and the same account is signed in) the
+  changes sync both ways: local edits are pushed to the practice server, and
+  rows created or edited in the browser are pulled down. Deletes propagate in
+  both directions through a tombstone log, and the first sync on a fresh device
+  pulls the practice down instead of leaving an empty copy. Standalone builds
+  keep syncing with their Supabase project as before.
+- **Edits now advance `updated_at`** — the sync trigger stamped timestamps on
+  insert but not on update, so a row edited in the web app never moved past a
+  device's pull cursor. Updates now stamp the server timestamp, which the
+  change feed orders by.
+- **Invoices keep their status honest** — removing the last payment of a settled
+  invoice left it marked paid with the whole balance outstanding, which hid the
+  debt from the balances report; it reopens now. Editing a settled invoice's
+  lines re-derives the status too, and a payment is no longer lost when two are
+  recorded at the same moment (the amount paid is taken from the payment list,
+  not from the value the request happened to read).
+- **Two patients can no longer book the same slot** — the slot check and the
+  insert are separate statements, so simultaneous submissions both passed the
+  check; the later one now steps back with a conflict. A public link also stops
+  after 20 bookings in ten minutes, so a pasted URL cannot fill the practice
+  with fake patients.
+
 ## v1.5.2
 
 - **Every package ships in one release again** — the v1.5.1 run had the

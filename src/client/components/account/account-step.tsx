@@ -269,7 +269,7 @@ export function AccountStep({
         <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           {deviceSyncEnabled()
-            ? "Your practice data is stored in your Supabase project with row-level security: only your account can read or change it."
+            ? "This device keeps its own copy of the practice and syncs it with your account, so only your account can read or change it — and it keeps working offline."
             : "Your practice's records are isolated on this clinic's server: only accounts for this practice can read or change them."}
         </p>
       </form>

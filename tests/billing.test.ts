@@ -136,6 +136,78 @@ describe("payment ledger", () => {
     expect(data.invoice.amount_paid).toBe(30);
     expect(data.invoice.status).toBe("open");
   });
+
+  it("reopens a settled invoice when its only payment is removed", async () => {
+    const pid = await patientId();
+    const id = await makeInvoice(pid);
+    await app.request(
+      `/api/invoices/${id}/items`,
+      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: [{ description: "Extraction", quantity: 1, unit_price: 80 }] }) },
+      { DB: ctx.db },
+    );
+    const pay = jsonRequest("POST", `/api/invoices/${id}/payments`, { amount: 80 });
+    await app.request(pay.path, pay.init, { DB: ctx.db });
+    const settled = await getInvoice(id);
+    expect(settled.invoice.status).toBe("paid");
+
+    const del = await app.request(
+      `/api/invoices/${id}/payments/${settled.payments[0]!.id}`,
+      { method: "DELETE" },
+      { DB: ctx.db },
+    );
+    expect(del.status).toBe(200);
+    const data = await getInvoice(id);
+    expect(data.invoice.amount_paid).toBe(0);
+    expect(data.invoice.balance).toBe(80);
+    // A paid invoice with the whole balance outstanding must show as open,
+    // otherwise the debt disappears from the balances report.
+    expect(data.invoice.status).toBe("open");
+    const report = await app.request("/api/reports/balances", undefined, { DB: ctx.db });
+    const { balances } = (await report.json()) as { balances: Record<string, number> };
+    expect(balances[String(pid)]).toBe(80);
+  });
+
+  it("reopens a paid invoice when another line is added, and settles it again when removed", async () => {
+    const pid = await patientId();
+    const id = await makeInvoice(pid);
+    const setItems = (unit_price: number) =>
+      app.request(
+        `/api/invoices/${id}/items`,
+        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: [{ description: "Cleaning", quantity: 1, unit_price }] }) },
+        { DB: ctx.db },
+      );
+    await setItems(60);
+    const pay = jsonRequest("POST", `/api/invoices/${id}/payments`, { amount: 60 });
+    await app.request(pay.path, pay.init, { DB: ctx.db });
+    expect((await getInvoice(id)).invoice.status).toBe("paid");
+
+    // A later line raises the total above what was paid.
+    await setItems(90);
+    let data = await getInvoice(id);
+    expect(data.invoice.balance).toBe(30);
+    expect(data.invoice.status).toBe("open");
+
+    // Removing it brings the invoice back to settled.
+    await setItems(60);
+    data = await getInvoice(id);
+    expect(data.invoice.balance).toBe(0);
+    expect(data.invoice.status).toBe("paid");
+  });
+
+  it("leaves the ledger untouched when a payment would overpay", async () => {
+    const pid = await patientId();
+    const id = await makeInvoice(pid);
+    await app.request(
+      `/api/invoices/${id}/items`,
+      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: [{ description: "Exam", quantity: 1, unit_price: 100 }] }) },
+      { DB: ctx.db },
+    );
+    const rejected = jsonRequest("POST", `/api/invoices/${id}/payments`, { amount: 150 });
+    expect((await app.request(rejected.path, rejected.init, { DB: ctx.db })).status).toBe(400);
+    const data = await getInvoice(id);
+    expect(data.payments).toHaveLength(0);
+    expect(data.invoice.amount_paid).toBe(0);
+  });
 });
 
 describe("balances report", () => {

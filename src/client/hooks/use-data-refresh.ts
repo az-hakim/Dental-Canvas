@@ -53,10 +53,13 @@ export function useDataRefresh(
       if (document.visibilityState === "visible") schedule();
     };
     const onAuthChange = () => schedule();
+    // A background sync pulled changes from the other devices / the web app.
+    const onSyncApplied = () => schedule();
 
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("dental-canvas:auth-required", onAuthChange);
+    window.addEventListener("dental-canvas:sync-applied", onSyncApplied);
     const interval = intervalMs > 0 ? window.setInterval(schedule, intervalMs) : null;
 
     return () => {
@@ -65,6 +68,7 @@ export function useDataRefresh(
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("dental-canvas:auth-required", onAuthChange);
+      window.removeEventListener("dental-canvas:sync-applied", onSyncApplied);
       if (timer !== null) window.clearTimeout(timer);
       if (interval !== null) window.clearInterval(interval);
     };

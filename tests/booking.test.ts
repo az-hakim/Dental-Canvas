@@ -156,6 +156,35 @@ describe("online booking", () => {
     expect(res.status).toBe(400);
   });
 
+  it("stops a flood of bookings on one public link", async () => {
+    const link = await createLink();
+    const date = nextOpenDateIso();
+    // 30-minute steps: the default visit is 30 minutes, so back-to-back slots
+    // do not overlap each other.
+    const at = (slot: number) =>
+      `${date}T${String(Math.floor((420 + slot * 30) / 60)).padStart(2, "0")}:${String((420 + slot * 30) % 60).padStart(2, "0")}:00`;
+    // Twenty real bookings fit inside the opening hours.
+    for (let i = 0; i < 20; i++) {
+      const req = jsonRequest("POST", `/api/public/booking/${link.token}`, {
+        first_name: `Guest${i}`,
+        last_name: "Flood",
+        start_time: at(i),
+      });
+      expect((await app.request(req.path, req.init, { DB: ctx.db })).status).toBe(201);
+    }
+    const extra = jsonRequest("POST", `/api/public/booking/${link.token}`, {
+      first_name: "Guest21",
+      last_name: "Flood",
+      start_time: at(20),
+    });
+    const res = await app.request(extra.path, extra.init, { DB: ctx.db });
+    expect(res.status).toBe(429);
+    // Nothing was written for the rejected request.
+    const list = await app.request("/api/patients", undefined, { DB: ctx.db });
+    const { patients } = (await list.json()) as { patients: { first_name: string }[] };
+    expect(patients.some((p) => p.first_name === "Guest21")).toBe(false);
+  });
+
   it("validates input on link creation", async () => {
     const req = jsonRequest("POST", "/api/booking/links", { days_ahead: 500 });
     const res = await app.request(req.path, req.init, { DB: ctx.db });

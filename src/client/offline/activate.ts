@@ -124,14 +124,14 @@ import {
 import { apiBaseUrl } from "@/lib/api-base";
 
 /**
- * True when this install talks to a hosted practice (the web app) rather than
- * to a backend bundled on this machine.
+ * True when practice-data requests go to a hosted deployment rather than to a
+ * backend bundled with this app.
  *
- * The desktop installers are built with `VITE_API_BASE_URL` pointing at the
- * deployment (see .github/workflows/build-packages.yml), which makes the same
- * binary a native shell over the web app: identical records, identical
- * sign-in, nothing to back up locally. Settings → Account can still point an
- * install back at its own backend, and this flips with it.
+ * Only a browser build can answer yes: a Tauri shell always keeps its data in
+ * the bundled database and syncs with the hosted practice in the background
+ * (see lib/sync/hosted), so its data plane is local. Used to skip device-only
+ * UI (backups, the offline database card) in a deployment that has no device
+ * store.
  */
 export function usesHostedServer(): boolean {
   return apiBaseUrl() !== "";
@@ -144,13 +144,10 @@ export async function activateOfflineMode(): Promise<void> {
   // the in-page server instead of failing boot.
   if (!("__TAURI_INTERNALS__" in window)) return;
 
-  // Hosted shell: every request already goes to the practice's server (see
-  // lib/api-base), so there is no local database to start. Booting the
-  // in-worker SQLite server here only delayed the first paint, seeded a
-  // database nothing reads, and left the data-safety cards reporting on a
-  // device store that is not in use.
-  if (usesHostedServer()) return;
-
+  // Every Tauri shell boots its own backend, including an install paired with
+  // the hosted practice: that local database is what keeps the clinic working
+  // offline, and the sync engine copies changes to and from the practice
+  // server when the network is there.
   try {
     if (!isTauriDesktop() || !("serviceWorker" in navigator)) {
       // Mobile (or a desktop without SW support): run the backend in-page.

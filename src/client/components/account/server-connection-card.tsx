@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { apiBaseUrl, setApiBaseUrl } from "@/lib/api-base";
+import { hostedBaseUrl, setApiBaseUrl } from "@/lib/api-base";
 
 /**
  * Point this install at a hosted Dental Canvas deployment (for example the
@@ -16,7 +16,10 @@ import { apiBaseUrl, setApiBaseUrl } from "@/lib/api-base";
  * secret. The app reloads after saving because the shell reconnects at boot.
  */
 export function ServerConnectionCard() {
-  const current = apiBaseUrl();
+  // The paired hosted practice. Practice data itself stays in this device's
+  // database (see lib/api-base), so this is the address it syncs with, not the
+  // one every request goes to.
+  const current = hostedBaseUrl();
   const [value, setValue] = useState(current);
   const [saved, setSaved] = useState(false);
 
@@ -37,8 +40,8 @@ export function ServerConnectionCard() {
         </CardTitle>
         <p className="text-sm text-muted-foreground">
           {current
-            ? "This app reads and writes practice data on the server below and signs in with that practice's account."
-            : "This app uses its own local backend. Connect it to your hosted web practice to sign in with the same account you use in the browser, and share the same patients and appointments."}
+            ? "This app keeps the practice on this computer and syncs it with the hosted practice below — the same account and the same records you see in the browser. Everything keeps working offline."
+            : "This app works fully offline on this computer. Connect it to your hosted web practice to sign in with the same account you use in the browser and share the same patients and appointments."}
         </p>
       </CardHeader>
       <CardContent className="space-y-3">

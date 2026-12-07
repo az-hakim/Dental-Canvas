@@ -67,6 +67,7 @@ export const TENANT_TABLES: readonly string[] = [
   "settings",
   "sync_conflicts",
   "sync_cursors",
+  "sync_deleted_rows",
   "sync_outbox",
   "sync_state",
   "sync_tombstones",
@@ -84,8 +85,8 @@ export function isTenantIdentifier(token: string): boolean {
   // Index names: static ones from schema.sql and the per-table
   // `idx_<table>_sync_id` created by the sync engine.
   if (token.startsWith("idx_")) return true;
-  // Sync outbox triggers, generated as `<table>_sync_ai|au|ad`.
-  if (/_sync_(ai|au|ad)$/.test(token)) return true;
+  // Sync triggers, generated as `<table>_sync_ai|au|ad|dl`.
+  if (/_sync_(ai|au|ad|dl)$/.test(token)) return true;
   return false;
 }
 

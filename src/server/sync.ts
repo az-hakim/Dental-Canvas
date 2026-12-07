@@ -184,6 +184,11 @@ function createSyncTriggers(spec: SyncTableSpec): SqlStatement[] {
     { sql: `DROP TRIGGER IF EXISTS "${t}_sync_ai"` },
     { sql: `DROP TRIGGER IF EXISTS "${t}_sync_au"` },
     { sql: `DROP TRIGGER IF EXISTS "${t}_sync_ad"` },
+    { sql: `DROP TRIGGER IF EXISTS "${t}_sync_dl"` },
+    // Only rows that still need an identity or a usable timestamp are touched:
+    // an imported/restored row already carries both, and updating it here would
+    // fire the update trigger below and replace its original timestamp with the
+    // import time (a restored backup stopped being byte-identical that way).
     { sql: `CREATE TRIGGER "${t}_sync_ai" AFTER INSERT ON "${t}" BEGIN
     UPDATE "${t}" SET
       sync_id = COALESCE(sync_id, ${UUID_SQL}),
@@ -192,24 +197,44 @@ function createSyncTriggers(spec: SyncTableSpec): SqlStatement[] {
           OR updated_at = '${SYNC_SENTINEL}'
           OR updated_at NOT LIKE '____-__-__T__:__:__%' THEN ${NOW_SQL}
         ELSE updated_at END
-    WHERE "${pk}" = NEW."${pk}";
+    WHERE "${pk}" = NEW."${pk}"
+      AND (sync_id IS NULL
+        OR updated_at IS NULL
+        OR updated_at = ''
+        OR updated_at = '${SYNC_SENTINEL}'
+        OR updated_at NOT LIKE '____-__-__T__:__:__%');
     INSERT INTO sync_outbox (entity, row_ref, op, sync_id, created_at)
     SELECT '${t}', CAST(NEW."${pk}" AS TEXT), 'upsert',
            (SELECT sync_id FROM "${t}" WHERE "${pk}" = NEW."${pk}"), ${NOW_SQL}
     WHERE (SELECT applying FROM sync_state WHERE id = 1) = 0;
   END` },
 
+    // An edit is also what other devices poll for, so it MUST advance
+    // `updated_at`. Only when the statement did not set the column itself: a
+    // restore/import writes the original timestamp, and overwriting it would
+    // make a restored backup differ from its source.
     { sql: `CREATE TRIGGER "${t}_sync_au" AFTER UPDATE ON "${t}"
     WHEN (SELECT applying FROM sync_state WHERE id = 1) = 0 AND OLD.sync_id IS NOT NULL
     BEGIN
       INSERT INTO sync_outbox (entity, row_ref, op, sync_id, base_updated_at, created_at)
       VALUES ('${t}', CAST(NEW."${pk}" AS TEXT), 'upsert', NEW.sync_id, OLD.updated_at, ${NOW_SQL});
+      UPDATE "${t}" SET updated_at = ${NOW_SQL}
+      WHERE "${pk}" = NEW."${pk}" AND NEW.updated_at IS OLD.updated_at;
     END` },
     { sql: `CREATE TRIGGER "${t}_sync_ad" AFTER DELETE ON "${t}"
     WHEN (SELECT applying FROM sync_state WHERE id = 1) = 0 AND OLD.sync_id IS NOT NULL
     BEGIN
       INSERT INTO sync_outbox (entity, row_ref, op, sync_id, base_updated_at, created_at)
       VALUES ('${t}', CAST(OLD."${pk}" AS TEXT), 'delete', OLD.sync_id, OLD.updated_at, ${NOW_SQL});
+    END` },
+    // Every hard delete is logged for other devices, including the rows a
+    // cascading delete removes and the ones arriving from a device push
+    // (which runs with `applying = 1`).
+    { sql: `CREATE TRIGGER "${t}_sync_dl" AFTER DELETE ON "${t}"
+    WHEN OLD.sync_id IS NOT NULL
+    BEGIN
+      INSERT OR REPLACE INTO sync_deleted_rows (entity, sync_id, deleted_at)
+      VALUES ('${t}', OLD.sync_id, ${NOW_SQL});
     END` },
   ];
 }
@@ -246,6 +271,17 @@ export async function ensureSyncSchema(): Promise<void> {
   )` },
     { sql: "CREATE INDEX IF NOT EXISTS idx_sync_outbox_row ON sync_outbox(entity, row_ref)" },
     { sql: `CREATE TABLE IF NOT EXISTS sync_tombstones (
+    entity TEXT NOT NULL,
+    sync_id TEXT NOT NULL,
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (entity, sync_id)
+  )` },
+    // Deletion log shared by every device that syncs through this database.
+    // A device pull needs to hear about rows that no longer exist; soft
+    // deletes would leave them visible to the web app's ordinary queries, so
+    // deletes stay hard and this log carries the tombstone instead. It is
+    // never trimmed by the offline-only cleanup below.
+    { sql: `CREATE TABLE IF NOT EXISTS sync_deleted_rows (
     entity TEXT NOT NULL,
     sync_id TEXT NOT NULL,
     deleted_at TEXT NOT NULL,
@@ -893,6 +929,27 @@ async function applyOne(
     return "applied";
   }
 
+  // A unique natural key means this is the same real-world record under another
+  // identity — every device's seed list has the same preset names but its own
+  // sync ids. Adopt the incoming identity on the existing row instead of
+  // inserting a duplicate (which the unique index forbids anyway) or leaving
+  // two copies of one medicine.
+  const naturalKey = spec.name === "medicines" && typeof row.name === "string" ? row.name : null;
+  if (naturalKey !== null) {
+    const clash = await get<{ pk: number }>(
+      `SELECT "${spec.pk}" AS pk FROM "${spec.name}" WHERE name = ?`,
+      [naturalKey],
+    );
+    if (clash) {
+      const sets = [...assignable.map((c) => `"${c}" = ?`), "sync_id = ?", "updated_at = ?", "deleted_at = ?"];
+      await run(
+        `UPDATE "${spec.name}" SET ${sets.join(", ")} WHERE "${spec.pk}" = ?`,
+        [...assignable.map((c) => values[c]), syncId, remoteUpdatedAt, null, clash.pk],
+      );
+      return "applied";
+    }
+  }
+
   const insertCols = ["sync_id", ...assignable, "updated_at", "deleted_at"];
   const insertVals = [syncId, ...assignable.map((c) => values[c]), remoteUpdatedAt, null];
   await run(
@@ -1008,6 +1065,7 @@ async function clearDomainData(): Promise<void> {
     await run("DELETE FROM patient_image_blobs").catch(() => undefined);
     await run("DELETE FROM sync_outbox");
     await run("DELETE FROM sync_tombstones");
+    await run("DELETE FROM sync_deleted_rows");
     await run("DELETE FROM sync_cursors");
   } finally {
     await run("UPDATE sync_state SET applying = 0 WHERE id = 1");
@@ -1048,4 +1106,296 @@ export async function listConflicts(limit = 50): Promise<Record<string, unknown>
     "SELECT * FROM sync_conflicts ORDER BY id DESC LIMIT ?",
     [Math.max(1, Math.min(limit, 200))],
   );
+}
+
+// ── Device sync (desktop ↔ hosted practice) ────────────────────────
+//
+// A desktop install now keeps working in its own database and exchanges
+// changes with the practice server (the same database the web app uses).
+// These functions are the server half of that exchange; they run against the
+// signed-in clinic's tables, so `applyCloudChanges` writes straight into the
+// practice the browser reads. The engine's contract is unchanged: rows are
+// identified by `sync_id`, ordered by `updated_at`, and deletes arrive as
+// tombstones from `sync_deleted_rows`.
+
+export interface CloudChangeCursor {
+  updated_at: string;
+  sync_id: string | null;
+}
+
+export interface CloudChangesPage {
+  entity: string;
+  rows: Record<string, unknown>[];
+  next_cursor: CloudChangeCursor | null;
+}
+
+/**
+ * Rows in the cloud shape the sync engine expects: sync identity, the
+ * authoritative timestamp, the tombstone marker and `*_sync_id` foreign keys
+ * instead of this database's integer ids.
+ */
+async function cloudPayloads(
+  spec: SyncTableSpec,
+  rows: Record<string, unknown>[],
+): Promise<Record<string, unknown>[]> {
+  const columns = await rowColumns(spec);
+  const fkMaps = new Map<string, Map<number, string | null>>();
+
+  for (const [localCol, parent] of Object.entries(spec.fks)) {
+    const parentSpec = syncTable(parent)!;
+    const ids = [
+      ...new Set(
+        rows
+          .map((row) => Number(row[localCol]))
+          .filter((id) => Number.isFinite(id) && id > 0),
+      ),
+    ];
+    const map = new Map<number, string | null>();
+    for (let i = 0; i < ids.length; i += 200) {
+      const part = ids.slice(i, i + 200);
+      const parents = await query<{ id: number; sync_id: string | null }>(
+        `SELECT "${parentSpec.pk}" AS id, sync_id FROM "${parent}"
+          WHERE "${parentSpec.pk}" IN (${part.map(() => "?").join(",")})`,
+        part,
+      );
+      for (const p of parents) map.set(Number(p.id), p.sync_id ?? null);
+    }
+    fkMaps.set(localCol, map);
+  }
+
+  return rows.map((row) => {
+    const payload: Record<string, unknown> = {
+      sync_id: row.sync_id ?? null,
+      updated_at: normalizeTimestamp(row.updated_at),
+      deleted_at: row.deleted_at ? normalizeTimestamp(row.deleted_at) : null,
+    };
+    for (const column of columns) payload[column] = row[column] ?? null;
+    for (const localCol of Object.keys(spec.fks)) {
+      payload[cloudFkColumn(localCol)] = fkMaps.get(localCol)?.get(Number(row[localCol])) ?? null;
+    }
+    return payload;
+  });
+}
+
+/**
+ * One keyset page of changes for `entity`: rows that exist plus tombstones,
+ * merged in `(updated_at, sync_id)` order so a device never skips a row at a
+ * page boundary. Passing the previous page's cursor resumes exactly after it.
+ */
+export async function getCloudChanges(
+  entity: string,
+  cursor: CloudChangeCursor | null,
+  limit = 500,
+): Promise<CloudChangesPage> {
+  await ensureSyncReady();
+  const spec = syncTable(entity);
+  if (!spec) throw new Error(`Unknown sync table: ${entity}`);
+  const size = Math.max(1, Math.min(limit, 1000));
+  const afterTs = cursor?.updated_at ?? "";
+  const afterId = cursor?.sync_id ?? "";
+
+  const live = await query<Record<string, unknown>>(
+    `SELECT * FROM "${spec.name}"
+      WHERE sync_id IS NOT NULL
+        AND (updated_at > ? OR (updated_at = ? AND sync_id > ?))
+      ORDER BY updated_at ASC, sync_id ASC LIMIT ?`,
+    [afterTs, afterTs, afterId, size + 1],
+  );
+  const gone = await query<{ sync_id: string; deleted_at: string }>(
+    `SELECT sync_id, deleted_at FROM sync_deleted_rows
+      WHERE entity = ?
+        AND (deleted_at > ? OR (deleted_at = ? AND sync_id > ?))
+      ORDER BY deleted_at ASC, sync_id ASC LIMIT ?`,
+    [spec.name, afterTs, afterTs, afterId, size + 1],
+  );
+
+  interface Entry {
+    ts: string;
+    sync_id: string;
+    live?: Record<string, unknown>;
+  }
+  const entries: Entry[] = [
+    ...live.map((row) => ({
+      ts: normalizeTimestamp(row.updated_at) ?? "",
+      sync_id: String(row.sync_id),
+      live: row,
+    })),
+    ...gone.map((row) => ({
+      ts: normalizeTimestamp(row.deleted_at) ?? "",
+      sync_id: row.sync_id,
+    })),
+  ];
+
+  // A row that exists outranks an older tombstone with the same identity.
+  const byId = new Map<string, Entry>();
+  for (const entry of entries) {
+    const current = byId.get(entry.sync_id);
+    if (!current || (!current.live && entry.live)) byId.set(entry.sync_id, entry);
+  }
+  const ordered = [...byId.values()].sort((a, b) =>
+    a.ts === b.ts ? (a.sync_id < b.sync_id ? -1 : 1) : a.ts < b.ts ? -1 : 1,
+  );
+  const page = ordered.slice(0, size);
+
+  const payloads = await cloudPayloads(
+    spec,
+    page.filter((entry) => entry.live).map((entry) => entry.live!),
+  );
+  const payloadById = new Map(payloads.map((payload) => [String(payload.sync_id), payload]));
+  const rows = page.map(
+    (entry) =>
+      payloadById.get(entry.sync_id) ?? {
+        sync_id: entry.sync_id,
+        updated_at: entry.ts,
+        deleted_at: entry.ts,
+      },
+  );
+  const last = page[page.length - 1];
+  return {
+    entity: spec.name,
+    rows,
+    next_cursor: last ? { updated_at: last.ts, sync_id: last.sync_id } : null,
+  };
+}
+
+/** Timestamps of the rows a device is about to overwrite (conflict log). */
+export async function getCloudTimestamps(
+  entity: string,
+  syncIds: string[],
+): Promise<{ sync_id: string; updated_at: string; deleted_at: string | null }[]> {
+  await ensureSyncReady();
+  const spec = syncTable(entity);
+  if (!spec) throw new Error(`Unknown sync table: ${entity}`);
+  const out: { sync_id: string; updated_at: string; deleted_at: string | null }[] = [];
+  const ids = [...new Set(syncIds.filter((id) => typeof id === "string" && id.length > 0))];
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    out.push(
+      ...(await query<{ sync_id: string; updated_at: string; deleted_at: string | null }>(
+        `SELECT sync_id, updated_at, deleted_at FROM "${spec.name}"
+          WHERE sync_id IN (${part.map(() => "?").join(",")})`,
+        part,
+      )),
+    );
+  }
+  return out;
+}
+
+/**
+ * Apply a device's changes to the practice database. The server stamps
+ * `updated_at` on every write, exactly like the Supabase triggers did, so the
+ * pushing device gets an authoritative baseline back in `echo`.
+ */
+export async function applyCloudChanges(
+  changes: RemoteChange[],
+): Promise<ApplyResult & { echo: Record<string, unknown>[]; missing: number }> {
+  await ensureSyncReady();
+  const stamp = nowIso();
+  const stamped: RemoteChange[] = [];
+  for (const change of changes) {
+    const spec = syncTable(change.entity);
+    if (!spec || !change.row || !change.row.sync_id) continue;
+    stamped.push({
+      entity: spec.name,
+      op: change.op,
+      row: { ...change.row, updated_at: stamp },
+    });
+  }
+  // A row deleted on another device must not come back because this device
+  // still had a stale copy queued. When the row is gone here and a tombstone
+  // says another device removed it, the delete wins: the change is not applied,
+  // and the echo reports the deletion so the pushing device drops its copy
+  // instead of queueing the same edit forever.
+  const tombstoned = new Map<string, string>(); // `${entity}\u0000${syncId}` -> deleted_at
+  const byEntity = new Map<string, string[]>();
+  for (const change of stamped) {
+    if (change.op !== "upsert" || !change.row?.sync_id) continue;
+    const ids = byEntity.get(change.entity) ?? [];
+    ids.push(String(change.row.sync_id));
+    byEntity.set(change.entity, ids);
+  }
+  for (const [entity, ids] of byEntity) {
+    const spec = syncTable(entity)!;
+    for (let i = 0; i < ids.length; i += 200) {
+      const part = ids.slice(i, i + 200);
+      const present = new Set(
+        (
+          await query<{ sync_id: string }>(
+            `SELECT sync_id FROM "${spec.name}" WHERE sync_id IN (${part.map(() => "?").join(",")})`,
+            part,
+          )
+        ).map((row) => row.sync_id),
+      );
+      const absent = part.filter((id) => !present.has(id));
+      if (absent.length === 0) continue;
+      const deleted = await query<{ sync_id: string; deleted_at: string }>(
+        `SELECT sync_id, deleted_at FROM sync_deleted_rows
+          WHERE entity = ? AND sync_id IN (${absent.map(() => "?").join(",")})`,
+        [spec.name, ...absent],
+      );
+      for (const row of deleted) tombstoned.set(`${spec.name}\u0000${row.sync_id}`, row.deleted_at);
+    }
+  }
+
+  const applied: RemoteChange[] = [];
+  const tombstoneEcho: Record<string, unknown>[] = [];
+  for (const change of stamped) {
+    const key = `${change.entity}\u0000${String(change.row?.sync_id ?? "")}`;
+    const deletedAt = change.op === "upsert" ? tombstoned.get(key) : undefined;
+    if (deletedAt) {
+      tombstoneEcho.push({
+        sync_id: change.row!.sync_id,
+        updated_at: deletedAt,
+        deleted_at: deletedAt,
+      });
+      continue;
+    }
+    applied.push(change);
+  }
+
+  const result = await applyRemoteChanges(applied, { push: true });
+
+  // Read the writes back instead of echoing the request. A row whose parent
+  // has not arrived is deferred by the apply path; echoing it anyway would let
+  // the device acknowledge (and drop) a change this database does not have.
+  const echo: Record<string, unknown>[] = [];
+  const readBack = new Map<string, string[]>();
+  for (const change of applied) {
+    if (change.op !== "upsert" || !change.row?.sync_id) continue;
+    const ids = readBack.get(change.entity) ?? [];
+    ids.push(String(change.row.sync_id));
+    readBack.set(change.entity, ids);
+  }
+  for (const [entity, ids] of readBack) {
+    const spec = syncTable(entity)!;
+    const rows: Record<string, unknown>[] = [];
+    for (let i = 0; i < ids.length; i += 200) {
+      const part = ids.slice(i, i + 200);
+      rows.push(
+        ...(await query<Record<string, unknown>>(
+          `SELECT * FROM "${spec.name}" WHERE sync_id IN (${part.map(() => "?").join(",")})`,
+          part,
+        )),
+      );
+    }
+    echo.push(...(await cloudPayloads(spec, rows)));
+  }
+
+  const upserts = [...readBack.values()].reduce((n, ids) => n + ids.length, 0);
+  return {
+    ...result,
+    echo: [...echo, ...tombstoneEcho],
+    missing: Math.max(0, upserts - echo.length),
+  };
+}
+
+/**
+ * Has this practice been used yet? A brand-new one answers `false`, which is
+ * the engine's cue to seed it from this device instead of clearing the device
+ * to match an empty cloud.
+ */
+export async function getCloudState(): Promise<{ initialized: boolean }> {
+  await ensureSyncReady();
+  const row = await get<{ n: number }>("SELECT COUNT(*) AS n FROM operatories");
+  return { initialized: (row?.n ?? 0) > 0 };
 }
