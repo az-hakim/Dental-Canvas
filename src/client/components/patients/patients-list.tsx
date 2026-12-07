@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Pencil, Plus, Search, Upload, UserPlus, Users } from "lucide-react";
 import { useApp } from "@/context";
 import { api } from "@/api";
@@ -38,22 +38,27 @@ export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
   /** Patient being quick-edited from its row; null = registering a new one. */
   const [editing, setEditing] = useState<Patient | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  /** How many rows are currently loaded, so a refresh keeps every page the
+   *  doctor already asked for instead of snapping back to the first 100. */
+  const loadedRef = useRef(0);
 
   const load = useCallback(async () => {
     try {
       setLoading(true);
       const search = q.trim();
+      const limit = Math.max(PAGE, loadedRef.current);
       const [pRes, bRes] = await Promise.all([
         api<{ patients: Patient[]; total?: number; has_more?: boolean }>(
           "GET",
           search
             ? `/api/patients?q=${encodeURIComponent(search)}`
-            : `/api/patients?limit=${PAGE}`,
+            : `/api/patients?limit=${limit}`,
         ),
         // Balances come from the reports endpoint (open-invoice sums per patient).
         api<{ balances: Record<string, number> }>("GET", "/api/reports/balances").catch(() => ({ balances: {} })),
       ]);
       setPatients(pRes.patients);
+      loadedRef.current = pRes.patients.length;
       setHasMore(pRes.has_more ?? false);
       setTotal(pRes.total ?? null);
       setBalances(bRes.balances ?? {});
@@ -77,7 +82,9 @@ export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
       // row that arrives twice is shown once.
       setPatients((prev) => {
         const seen = new Set(prev.map((p) => p.id));
-        return [...prev, ...page.patients.filter((p) => !seen.has(p.id))];
+        const merged = [...prev, ...page.patients.filter((p) => !seen.has(p.id))];
+        loadedRef.current = merged.length;
+        return merged;
       });
       setHasMore(page.has_more ?? false);
       if (page.total !== undefined) setTotal(page.total);
@@ -87,6 +94,11 @@ export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
       setLoadingMore(false);
     }
   }, [app, hasMore, loadingMore, patients.length]);
+
+  // A new query starts over at the first page.
+  useEffect(() => {
+    loadedRef.current = 0;
+  }, [q]);
 
   // Debounced search.
   useEffect(() => {
