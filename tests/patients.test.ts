@@ -52,6 +52,39 @@ describe("quick patient registration", () => {
   });
 });
 
+describe("patient list paging", () => {
+  it("pages through the list instead of stopping at one page", async () => {
+    for (const first of ["Alpha", "Bravo", "Charlie"]) {
+      const res = await createPatient({ first_name: first, last_name: "Paged" });
+      expect(res.status).toBe(201);
+    }
+
+    const firstPage = await app.request("/api/patients?limit=2", undefined, { DB: ctx.db });
+    const page1 = (await firstPage.json()) as {
+      patients: { id: number }[];
+      total: number;
+      has_more: boolean;
+    };
+    expect(page1.patients).toHaveLength(2);
+    expect(page1.total).toBe(3);
+    expect(page1.has_more).toBe(true);
+
+    const secondPage = await app.request("/api/patients?limit=2&offset=2", undefined, { DB: ctx.db });
+    const page2 = (await secondPage.json()) as {
+      patients: { id: number }[];
+      total: number;
+      has_more: boolean;
+    };
+    expect(page2.patients).toHaveLength(1);
+    expect(page2.total).toBe(3);
+    expect(page2.has_more).toBe(false);
+
+    // The pages do not overlap and together hold every patient.
+    const ids = [...page1.patients, ...page2.patients].map((p) => p.id);
+    expect(new Set(ids).size).toBe(3);
+  });
+});
+
 describe("edit after registration", () => {
   it("fills in details later via partial update", async () => {
     const created = await createPatient({ first_name: "Jane", last_name: "Cooper" });

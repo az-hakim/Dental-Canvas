@@ -21,11 +21,18 @@ function initials(p: Patient): string {
   return `${a}${b}`.toUpperCase() || "?";
 }
 
+/** Rows fetched per page; the footer offers the rest. */
+const PAGE = 100;
+
 export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
   const app = useApp();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
+  /** Rows still on the server beyond the ones loaded. */
+  const [hasMore, setHasMore] = useState(false);
+  const [total, setTotal] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [balances, setBalances] = useState<Record<string, number>>({});
   /** Patient being quick-edited from its row; null = registering a new one. */
@@ -35,15 +42,20 @@ export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
   const load = useCallback(async () => {
     try {
       setLoading(true);
+      const search = q.trim();
       const [pRes, bRes] = await Promise.all([
-        api<{ patients: Patient[] }>(
+        api<{ patients: Patient[]; total?: number; has_more?: boolean }>(
           "GET",
-          q.trim() ? `/api/patients?q=${encodeURIComponent(q.trim())}` : "/api/patients",
+          search
+            ? `/api/patients?q=${encodeURIComponent(search)}`
+            : `/api/patients?limit=${PAGE}`,
         ),
         // Balances come from the reports endpoint (open-invoice sums per patient).
         api<{ balances: Record<string, number> }>("GET", "/api/reports/balances").catch(() => ({ balances: {} })),
       ]);
       setPatients(pRes.patients);
+      setHasMore(pRes.has_more ?? false);
+      setTotal(pRes.total ?? null);
       setBalances(bRes.balances ?? {});
     } catch (err) {
       app.setError((err as Error).message);
@@ -51,6 +63,30 @@ export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
       setLoading(false);
     }
   }, [q, app]);
+
+  /** Next page of the browse list (search results are a single page). */
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMore) return;
+    try {
+      setLoadingMore(true);
+      const page = await api<{ patients: Patient[]; total?: number; has_more?: boolean }>(
+        "GET",
+        `/api/patients?limit=${PAGE}&offset=${patients.length}`,
+      );
+      // A patient registered between pages shifts the window; merge by id so a
+      // row that arrives twice is shown once.
+      setPatients((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        return [...prev, ...page.patients.filter((p) => !seen.has(p.id))];
+      });
+      setHasMore(page.has_more ?? false);
+      if (page.total !== undefined) setTotal(page.total);
+    } catch (err) {
+      app.setError((err as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [app, hasMore, loadingMore, patients.length]);
 
   // Debounced search.
   useEffect(() => {
@@ -64,7 +100,7 @@ export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
 
   const visible = useMemo(() => patients, [patients]);
 
-  const count = visible.length;
+  const count = total ?? visible.length;
   const countLabel = loading
     ? "Patient records"
     : `${count} ${count === 1 ? "patient" : "patients"}${q.trim() ? " matched" : " on file"}`;
@@ -348,10 +384,24 @@ export function PatientsList({ navigate }: { navigate: (to: string) => void }) {
         </Card>
 
         {visible.length > 0 && (
-          <p className="mt-3 flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
-            <UserPlus className="h-3.5 w-3.5" />
-            Showing {visible.length} {visible.length === 1 ? "record" : "records"} — click a row to open the chart.
-          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1">
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <UserPlus className="h-3.5 w-3.5" />
+              Showing {visible.length}
+              {count > visible.length ? ` of ${count}` : ""} {visible.length === 1 ? "record" : "records"} — click a row to open the chart.
+            </p>
+            {hasMore && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="rounded-full"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore ? "Loading…" : `Show ${PAGE} more`}
+              </Button>
+            )}
+          </div>
         )}
       </div>
 

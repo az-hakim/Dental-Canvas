@@ -25,6 +25,13 @@ See [Release process](docs/release-process.md) for how releases are cut.
   lines re-derives the status too, and a payment is no longer lost when two are
   recorded at the same moment (the amount paid is taken from the payment list,
   not from the value the request happened to read).
+- **The patient list pages instead of stopping** — the list loaded one page of
+  100 and there was no way to see beyond it, so a practice with more patients
+  could not reach the rest. A “Show 100 more” button now continues the list.
+- **A backup that cannot restore a table says so** — a table whose rows would
+  not import was silently reported as “0 rows restored”, which read as an empty
+  backup. The import now fails with the table names and points at the snapshot
+  taken just before it.
 - **Two patients can no longer book the same slot** — the slot check and the
   insert are separate statements, so simultaneous submissions both passed the
   check; the later one now steps back with a conflict. A public link also stops

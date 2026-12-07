@@ -67,28 +67,45 @@ function serializedDb(db: D1Database): D1Database {
     return next;
   }
 
-  interface Statement {
-    bind(...values: unknown[]): Statement;
-    first<T = unknown>(colName?: string): Promise<T | null>;
-    all<T = unknown>(): Promise<{ results?: T[] }>;
-    run(): Promise<unknown>;
-    raw<T = unknown>(): Promise<T[]>;
-  }
+  type Statement = D1PreparedStatement;
+  /** Where a lazily-built statement remembers what to prepare. */
+  const call = Symbol("d1-call");
 
-  function wrap(statement: Statement): Statement {
-    return {
-      bind: (...values) => wrap(statement.bind(...values)),
-      first: <T>(colName?: string) => exclusive(() => statement.first<T>(colName)),
-      all: <T>() => exclusive(() => statement.all<T>()),
-      run: () => exclusive(() => statement.run()),
-      raw: <T>() => exclusive(() => statement.raw<T>()),
+  /**
+   * `prepare` is itself a proxy call, so it is deferred to execution time: the
+   * whole prepare → bind → run sequence then holds one slot in the queue.
+   */
+  function lazily(sql: string, args: unknown[] = []): Statement {
+    const run = function <T>(exec: (stmt: Statement) => Promise<T>): Promise<T> {
+      return exclusive(() =>
+        exec(args.length > 0 ? db.prepare(sql).bind(...args) : db.prepare(sql)),
+      );
     };
+    const stmt = {
+      bind: (...values: unknown[]) => lazily(sql, values),
+      first: (colName?: string) =>
+        run((s) => (colName === undefined ? s.first() : s.first(colName))),
+      all: () => run((s) => s.all()),
+      run: () => run((s) => s.run()),
+      raw: () => run((s) => s.raw()),
+    };
+    return Object.assign(stmt, { [call]: { sql, args } }) as unknown as Statement;
   }
 
   return {
-    prepare: (sql: string) => wrap(db.prepare(sql) as unknown as Statement),
+    prepare: (sql: string) => lazily(sql),
     batch: (statements: Parameters<D1Database["batch"]>[0]) =>
-      exclusive(() => db.batch(statements)),
+      exclusive(() =>
+        db.batch(
+          (statements as unknown[]).map((s) => {
+            const meta = (s as { [call]?: { sql: string; args: unknown[] } })[call];
+            if (!meta) return s as D1PreparedStatement;
+            return meta.args.length > 0
+              ? db.prepare(meta.sql).bind(...meta.args)
+              : db.prepare(meta.sql);
+          }) as Parameters<D1Database["batch"]>[0],
+        ),
+      ),
     exec: (sql: string) => exclusive(() => db.exec(sql)),
   } as unknown as D1Database;
 }

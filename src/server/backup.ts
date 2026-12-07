@@ -348,6 +348,12 @@ async function insertRows(table: BackupTable, rows: unknown[]): Promise<number> 
 /** Human-facing per-table result counts for the UI. */
 export type RestoreCounts = Partial<Record<BackupTable, number>>;
 
+export interface RestoreResult {
+  counts: RestoreCounts;
+  /** Tables whose rows could not be written (missing table, unknown column…). */
+  failed: BackupTable[];
+}
+
 /**
  * Replace the entire dataset with the backup's contents.
  * Deletes (children first), re-inserts (parents first), then rebuilds the
@@ -355,7 +361,7 @@ export type RestoreCounts = Partial<Record<BackupTable, number>>;
  * multi-statement API from the worker); a failed import leaves the safety
  * snapshot as the recovery path.
  */
-export async function restoreFromBackup(payload: BackupPayload): Promise<RestoreCounts> {
+export async function restoreFromBackup(payload: BackupPayload): Promise<RestoreResult> {
   // 1. Wipe children → parents (reverse restore order).
   for (const t of [...BACKUP_TABLES].reverse()) {
     await run(`DELETE FROM ${t}`).catch(() => undefined);
@@ -363,6 +369,7 @@ export async function restoreFromBackup(payload: BackupPayload): Promise<Restore
 
   // 2. Re-insert parents → children.
   const counts: RestoreCounts = {};
+  const failed: BackupTable[] = [];
   // Restore real image bytes into the scratch map BEFORE inserting rows
   // (insertRows for patient_image_blobs reads from byFileKey, keyed by
   // file_key). The map starts empty for every import.
@@ -376,9 +383,14 @@ export async function restoreFromBackup(payload: BackupPayload): Promise<Restore
     }
     try {
       counts[t] = await insertRows(t, rows);
-    } catch {
-      // Missing table on a pre-migration dev DB — skip rather than abort.
+    } catch (err) {
+      // A table that will not take its rows (unknown column from a newer
+      // backup, a constraint, a missing table) must not read as "0 restored":
+      // the caller reports it, and the doctor still has the pre-import
+      // snapshot.
+      console.warn(`[backup] table "${t}" could not be restored:`, (err as Error).message);
       counts[t] = 0;
+      failed.push(t);
     }
   }
 
@@ -421,7 +433,7 @@ export async function restoreFromBackup(payload: BackupPayload): Promise<Restore
   await run("DELETE FROM search_index").catch(() => undefined);
   await invalidateSearchIndex();
 
-  return counts;
+  return { counts, failed };
 }
 
 // ── Snapshot storage ───────────────────────────────────────────────

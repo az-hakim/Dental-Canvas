@@ -128,6 +128,47 @@ export async function hasDatabaseFile(fileKey: string): Promise<boolean> {
 }
 
 /**
+ * Which of these keys have real bytes in the database, in one query per 200.
+ * A gallery should not ask this once per image: a patient with a hundred
+ * x-rays would cost a hundred round trips before anything renders.
+ */
+export async function dbBackedFileKeys(fileKeys: string[]): Promise<Set<string>> {
+  const keys = [...new Set(fileKeys)].filter(Boolean);
+  const found = new Set<string>();
+  for (let i = 0; i < keys.length; i += 200) {
+    const part = keys.slice(i, i + 200);
+    const rows = await query<{ file_key: string }>(
+      `SELECT file_key FROM patient_image_blobs WHERE file_key IN (${part.map(() => "?").join(",")})`,
+      part,
+    ).catch(() => [] as { file_key: string }[]);
+    for (const row of rows) found.add(row.file_key);
+  }
+  return found;
+}
+
+/**
+ * Display URLs for a whole set of keys: one settings read and one database
+ * lookup no matter how many images the page shows.
+ */
+export async function storageUrlsForFiles(fileKeys: string[]): Promise<Map<string, string | null>> {
+  const keys = [...new Set(fileKeys)];
+  const urls = new Map<string, string | null>();
+  const s = await readStorageSettings();
+  const configured = isStorageConfigured(s);
+  if (!configured || isDbStorage(s)) {
+    for (const key of keys) urls.set(key, configured ? dbFileUrl(key) : null);
+    return urls;
+  }
+  const inDatabase = await dbBackedFileKeys(keys);
+  for (const key of keys) {
+    if (inDatabase.has(key)) urls.set(key, dbFileUrl(key));
+    else if (s.publicBaseUrl) urls.set(key, `${s.publicBaseUrl}/${encodePath(key)}`);
+    else urls.set(key, (await presignFile("GET", key, s).catch(() => null))?.url ?? null);
+  }
+  return urls;
+}
+
+/**
  * Public display/GET URL for a stored object. DB-backed images are served
  * through the app proxy (same origin, so printing/Pdf works without the
  * cross-origin data-URL dance); bucket images use the public base URL if one

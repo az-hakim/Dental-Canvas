@@ -60,6 +60,26 @@ describe("invoice line items", () => {
     expect(invoice.balance).toBe(310);
   });
 
+  it("replaces a long list of lines in one pass", async () => {
+    const pid = await patientId();
+    const id = await makeInvoice(pid);
+    const items = Array.from({ length: 60 }, (_, i) => ({
+      description: `Line ${i + 1}`,
+      quantity: 1,
+      unit_price: 10,
+    }));
+    const res = await app.request(
+      `/api/invoices/${id}/items`,
+      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }) },
+      { DB: ctx.db },
+    );
+    expect(res.status).toBe(200);
+    const data = await getInvoice(id);
+    expect(data.items).toHaveLength(60);
+    expect(data.invoice.total).toBe(600);
+    expect(data.invoice.balance).toBe(600);
+  });
+
   it("rejects items without a description", async () => {
     const pid = await patientId();
     const id = await makeInvoice(pid);

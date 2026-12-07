@@ -163,6 +163,28 @@ describe("POST /api/backup/import", () => {
     expect(apptsData.appointments[0].patient_id).toBe(original.tables.patients[0].id);
   });
 
+  it("names a table it could not restore instead of reporting zero rows", async () => {
+    await seedPracticeData();
+    const payload = (await fetchExport()) as { tables: Record<string, unknown[]> };
+    // A backup from a newer build can carry a column this schema does not have.
+    payload.tables.patients = [
+      { ...(payload.tables.patients[0] as Record<string, unknown>), column_from_the_future: "x" },
+    ];
+
+    const res = await app.request(
+      "/api/backup/import",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
+      { DB: ctx.db },
+    );
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string; failed_tables: string[]; restored: Record<string, number> };
+    expect(body.failed_tables).toContain("patients");
+    expect(body.error).toContain("patients");
+    // The tables that did import are still reported, so the UI can explain
+    // exactly what state the practice is in.
+    expect(body.restored.settings).toBeGreaterThan(0);
+  });
+
   it("takes a pre-import safety snapshot automatically", async () => {
     await seedPracticeData();
     const before = (await fetchExport()) as { tables: Record<string, unknown[]> };

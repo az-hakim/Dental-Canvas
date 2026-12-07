@@ -71,6 +71,7 @@ import {
   readStorageSettings,
   storageStatus,
   storageUrlForFile,
+  storageUrlsForFiles,
   validateStorageInput,
 } from "./storage";
 import { syncTable } from "../shared/sync-schema";
@@ -869,6 +870,11 @@ const PatientInput = z.object({
 
 app.get("/api/patients", async (c) => {
   const search = c.req.query("q")?.trim();
+  // A large list is paged rather than silently cut at one page: the doctor
+  // browses 100 at a time and asks for the next page, instead of an older
+  // patient never appearing in the list at all.
+  const limit = Math.min(Math.max(intParam(c.req.query("limit")) ?? 500, 1), 500);
+  const offset = Math.max(intParam(c.req.query("offset")) ?? 0, 0);
   if (search) {
     // A query of 7+ digits is treated as a phone search and matched against
     // the *normalized* phone (punctuation stripped), so "5550100111" finds
@@ -886,17 +892,22 @@ app.get("/api/patients", async (c) => {
         [like, like, like, like],
       );
       const merged = [...rows, ...extra.filter((e) => !rows.some((r) => r.id === e.id))];
-      return c.json({ patients: merged });
+      return c.json({ patients: merged, has_more: false });
     }
     const like = `%${search}%`;
     const rows = await query(
       "SELECT * FROM patients WHERE last_name LIKE ? OR first_name LIKE ? OR email LIKE ? OR phone LIKE ? ORDER BY last_name, first_name LIMIT 200",
       [like, like, like, like],
     );
-    return c.json({ patients: rows });
+    return c.json({ patients: rows, has_more: false });
   }
-  const rows = await query("SELECT * FROM patients ORDER BY last_name, first_name LIMIT 500");
-  return c.json({ patients: rows });
+  const rows = await query(
+    "SELECT * FROM patients ORDER BY last_name, first_name, id LIMIT ? OFFSET ?",
+    [limit, offset],
+  );
+  const totalRow = await get<{ n: number }>("SELECT COUNT(*) AS n FROM patients");
+  const total = Number(totalRow?.n ?? 0);
+  return c.json({ patients: rows, total, has_more: offset + rows.length < total });
 });
 
 app.get("/api/patients/:id", async (c) => {
@@ -2101,20 +2112,21 @@ async function releaseIfSlotTaken(
 }
 
 /**
- * Store an invoice's line-item total and keep its status honest. An edited
- * invoice that was paid can end up owed again (a line was added) or settled
- * (a line was removed); 'void' invoices are left alone.
+ * The statement that stores an invoice's line-item total and keeps its status
+ * honest. An edited invoice that was paid can end up owed again (a line was
+ * added) or settled (a line was removed); 'void' invoices are left alone.
+ * Returned rather than run so the caller can batch it with the line changes.
  */
-async function setInvoiceTotal(invoiceId: number, total: number): Promise<void> {
+function invoiceTotalStatement(invoiceId: number, total: number): SqlStatement {
   const amount = Math.round(total * 100) / 100;
-  await run(
-    `UPDATE invoices SET total = ?,
-       status = CASE WHEN status IN ('open', 'paid')
-                     THEN CASE WHEN ? > 0 AND amount_paid >= ? THEN 'paid' ELSE 'open' END
-                     ELSE status END
-     WHERE id = ?`,
-    [amount, amount, amount, invoiceId],
-  );
+  return {
+    sql: `UPDATE invoices SET total = ?,
+            status = CASE WHEN status IN ('open', 'paid')
+                          THEN CASE WHEN ? > 0 AND amount_paid >= ? THEN 'paid' ELSE 'open' END
+                          ELSE status END
+          WHERE id = ?`,
+    params: [amount, amount, amount, invoiceId],
+  };
 }
 
 /** Conflict probe endpoint — the agenda calls it while editing, before save. */
@@ -2416,15 +2428,17 @@ app.post("/api/treatment-plan-items/:id/invoice", async (c) => {
     "SELECT MAX(sort_order) AS m FROM invoice_items WHERE invoice_id = ?",
     [invoiceId],
   );
-  await run(
-    "INSERT INTO invoice_items (invoice_id, treatment_type_id, treatment_plan_item_id, description, quantity, unit_price, sort_order) VALUES (?, ?, ?, ?, 1, ?, ?)",
-    [invoiceId, item.treatment_type_id, id, description || "Treatment", item.fee, (maxOrder?.m ?? -1) + 1],
-  );
   const totals = await get<{ t: number }>(
     "SELECT COALESCE(SUM(quantity * unit_price), 0) AS t FROM invoice_items WHERE invoice_id = ?",
     [invoiceId],
   );
-  await setInvoiceTotal(invoiceId, Number(totals?.t ?? 0));
+  await runBatch([
+    {
+      sql: "INSERT INTO invoice_items (invoice_id, treatment_type_id, treatment_plan_item_id, description, quantity, unit_price, sort_order) VALUES (?, ?, ?, ?, 1, ?, ?)",
+      params: [invoiceId, item.treatment_type_id, id, description || "Treatment", item.fee, (maxOrder?.m ?? -1) + 1],
+    },
+    invoiceTotalStatement(invoiceId, Number(totals?.t ?? 0) + Number(item.fee)),
+  ]);
   const inv = await get(
     "SELECT *, total - amount_paid AS balance FROM invoices WHERE id = ?",
     [invoiceId],
@@ -2582,17 +2596,22 @@ app.put("/api/invoices/:id/items", async (c) => {
   const existing = await get("SELECT id FROM invoices WHERE id = ?", [id]);
   if (!existing) return c.json({ error: "Not found" }, 404);
 
-  await run("DELETE FROM invoice_items WHERE invoice_id = ?", [id]);
+  // One batch, so the delete and the new lines land together: sent one at a
+  // time, a request that dies halfway leaves the invoice with no lines at all.
   let total = 0;
+  const statements: SqlStatement[] = [
+    { sql: "DELETE FROM invoice_items WHERE invoice_id = ?", params: [id] },
+  ];
   for (const [i, item] of parsed.data.items.entries()) {
     const qty = item.quantity ?? 1;
     total += qty * item.unit_price;
-    await run(
-      "INSERT INTO invoice_items (invoice_id, treatment_type_id, description, quantity, unit_price, sort_order) VALUES (?, ?, ?, ?, ?, ?)",
-      [id, item.treatment_type_id ?? null, item.description, qty, item.unit_price, i],
-    );
+    statements.push({
+      sql: "INSERT INTO invoice_items (invoice_id, treatment_type_id, description, quantity, unit_price, sort_order) VALUES (?, ?, ?, ?, ?, ?)",
+      params: [id, item.treatment_type_id ?? null, item.description, qty, item.unit_price, i],
+    });
   }
-  await setInvoiceTotal(id, total);
+  statements.push(invoiceTotalStatement(id, total));
+  await runBatch(statements);
   const row = await get("SELECT *, total - amount_paid AS balance FROM invoices WHERE id = ?", [id]);
   return c.json({ invoice: row });
 });
@@ -4304,7 +4323,8 @@ app.post("/api/backup/import", async (c) => {
   // Restore real image bytes first, then the portable tables (parents before
   // children, FK-safe) — both are handled inside restoreFromBackup, which
   // decodes image_files into patient_image_blobs before inserting rows.
-  const counts = await restoreFromBackup(payload);
+  const { counts, failed } = await restoreFromBackup(payload);
+  if (failed.length > 0) return importFailed(c, failed, counts);
 
   return c.json({
     ok: true,
@@ -4312,6 +4332,29 @@ app.post("/api/backup/import", async (c) => {
     imported_rows: Object.values(counts).reduce((a, b) => a + (b ?? 0), 0),
   });
 });
+
+/**
+ * A restore that could not write some tables must not answer ok: an import
+ * that silently reports 0 restored rows leaves the doctor believing an empty
+ * practice is the backup's fault. Name the tables and point at the snapshot
+ * taken just before the import.
+ */
+function importFailed(
+  c: Context,
+  failed: readonly string[],
+  counts: Record<string, number | undefined>,
+): Response {
+  return c.json(
+    {
+      error:
+        `The backup could not be restored completely: ${failed.join(", ")} failed to import. ` +
+        "The snapshot taken just before this import (Settings → Backups) still has your previous data.",
+      failed_tables: failed,
+      restored: counts,
+    },
+    500,
+  );
+}
 
 // Restore from a stored snapshot by id.
 app.post("/api/backup/snapshots/:id/restore", async (c) => {
@@ -4326,7 +4369,8 @@ app.post("/api/backup/snapshots/:id/restore", async (c) => {
 
   // restoreFromBackup decodes image_files into patient_image_blobs before
   // inserting the portable tables (parents before children, FK-safe).
-  const counts = await restoreFromBackup(payload);
+  const { counts, failed } = await restoreFromBackup(payload);
+  if (failed.length > 0) return importFailed(c, failed, counts);
   return c.json({ ok: true, restored: counts });
 });
 
@@ -4816,11 +4860,13 @@ async function resolveImageRows(ids: number[]): Promise<Array<Record<string, unk
   ).catch(() => [] as Array<Record<string, unknown>>);
   const byId = new Map(rows.map((r) => [Number(r.id), r]));
   const attachedIds = ids.filter((id) => byId.has(id));
+  // One settings read and one blob lookup for the whole sheet.
+  const urls = await storageUrlsForFiles([...byId.values()].map((r) => String(r.file_key)));
   // Keep the order the doctor chose.
   const out: Array<Record<string, unknown>> = [];
   for (const id of attachedIds) {
     const r = byId.get(id)!;
-    out.push({ ...r, url: await storageUrlForFile(String(r.file_key)) });
+    out.push({ ...r, url: urls.get(String(r.file_key)) ?? null });
   }
   return out;
 }
@@ -5044,10 +5090,10 @@ app.get("/api/patients/:id/images", async (c) => {
     params,
   ).catch(() => [] as Array<Record<string, unknown>>);
   const settings = await readStorageSettings();
-  const images = [];
-  for (const r of rows) {
-    images.push({ ...r, url: await storageUrlForFile(String(r.file_key)) });
-  }
+  // Resolve every thumbnail in one pass; asking per image made a hundred-x-ray
+  // gallery pay two hundred extra queries before it could paint.
+  const urls = await storageUrlsForFiles(rows.map((r) => String(r.file_key)));
+  const images = rows.map((r) => ({ ...r, url: urls.get(String(r.file_key)) ?? null }));
   return c.json({
     images,
     storage: {
