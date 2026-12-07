@@ -3,7 +3,7 @@
 All notable changes to this project will be documented in this file.
 See [Release process](docs/release-process.md) for how releases are cut.
 
-## Unreleased
+## v1.6.0
 
 - **The desktop app works offline and syncs with the web practice** — a
   released install is paired with the hosted practice, but it now runs its own
@@ -27,7 +27,10 @@ See [Release process](docs/release-process.md) for how releases are cut.
   not from the value the request happened to read).
 - **The patient list pages instead of stopping** — the list loaded one page of
   100 and there was no way to see beyond it, so a practice with more patients
-  could not reach the rest. A “Show 100 more” button now continues the list.
+  could not reach the rest. A “Show 100 more” button now continues the list, and
+  the header counts the whole practice rather than the loaded page. A background
+  refresh (the window regaining focus, or a sync landing) keeps the pages you
+  already opened instead of snapping back to the first 100.
 - **A backup that cannot restore a table says so** — a table whose rows would
   not import was silently reported as “0 rows restored”, which read as an empty
   backup. The import now fails with the table names and points at the snapshot
