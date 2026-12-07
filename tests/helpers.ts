@@ -48,6 +48,51 @@ function splitStatements(sql: string): string[] {
   return stmts.filter((s) => s.length > 0);
 }
 
+/**
+ * Run D1 calls one at a time.
+ *
+ * Miniflare serves a D1 database over one synchronous proxy channel and
+ * asserts that each response carries the id of the request it answers. Two
+ * statements in flight at once — the app does use Promise.all, and a request
+ * from the previous test can still be finishing when the next resetDb starts —
+ * make that assert fail, which shows up as an opaque "Internal Server Error"
+ * from a route or a half-reset database. Serialising the calls here removes the
+ * race; the tests are latency-bound anyway, so the queue costs nothing.
+ */
+function serializedDb(db: D1Database): D1Database {
+  let tail: Promise<unknown> = Promise.resolve();
+  function exclusive<R>(fn: () => Promise<R>): Promise<R> {
+    const next = tail.then(fn, fn);
+    tail = next.catch(() => undefined);
+    return next;
+  }
+
+  interface Statement {
+    bind(...values: unknown[]): Statement;
+    first<T = unknown>(colName?: string): Promise<T | null>;
+    all<T = unknown>(): Promise<{ results?: T[] }>;
+    run(): Promise<unknown>;
+    raw<T = unknown>(): Promise<T[]>;
+  }
+
+  function wrap(statement: Statement): Statement {
+    return {
+      bind: (...values) => wrap(statement.bind(...values)),
+      first: <T>(colName?: string) => exclusive(() => statement.first<T>(colName)),
+      all: <T>() => exclusive(() => statement.all<T>()),
+      run: () => exclusive(() => statement.run()),
+      raw: <T>() => exclusive(() => statement.raw<T>()),
+    };
+  }
+
+  return {
+    prepare: (sql: string) => wrap(db.prepare(sql) as unknown as Statement),
+    batch: (statements: Parameters<D1Database["batch"]>[0]) =>
+      exclusive(() => db.batch(statements)),
+    exec: (sql: string) => exclusive(() => db.exec(sql)),
+  } as unknown as D1Database;
+}
+
 export interface TestContext {
   db: D1Database;
   /** Drop every user table/trigger and re-apply schema.sql (fresh DB state). */
@@ -71,7 +116,7 @@ export async function createTestContext(): Promise<TestContext> {
     script: "export default { fetch() { return new Response('ok'); } }",
   });
 
-  const db = (await mf.getD1Database("DB")) as unknown as D1Database;
+  const db = serializedDb((await mf.getD1Database("DB")) as unknown as D1Database);
 
   async function listUserObjects(): Promise<{ type: string; name: string }[]> {
     const res = await db
